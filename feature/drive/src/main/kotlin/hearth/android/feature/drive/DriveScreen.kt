@@ -104,6 +104,7 @@ fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriS
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.upload(context.contentResolver, uris) }
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
+    LaunchedEffect(Unit) { vm.resumed() }
     BackHandler(enabled = state.crumbs.size > 1) { vm.up() }
 
     Scaffold(

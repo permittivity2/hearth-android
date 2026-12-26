@@ -48,6 +48,13 @@ class NotesListViewModel(private val repo: NotesRepository) : ViewModel() {
 
     private fun Throwable.isNoConnection() = this is hearth.android.core.api.ApiError && status == 0
 
+    /** The screen came back (a note written or changed): ask again, unless the first load is still on. */
+    fun resumed() {
+        val s = _state.value
+        if (s.loading || s.refreshing || s.fetchedAt == null) return
+        refresh()
+    }
+
     /** Searches as the person types, a third of a second after the last key. */
     fun search(q: String) {
         _state.update { it.copy(query = q) }

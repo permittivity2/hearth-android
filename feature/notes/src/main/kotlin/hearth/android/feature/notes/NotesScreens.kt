@@ -71,6 +71,7 @@ fun NotesListScreen(repo: NotesRepository, onOpen: (Long) -> Unit, onNew: () -> 
     val snackbar = remember { SnackbarHostState() }
     var trashing by remember { mutableStateOf<Note?>(null) }
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
+    LaunchedEffect(Unit) { vm.resumed() }
 
     Scaffold(
         modifier = modifier,

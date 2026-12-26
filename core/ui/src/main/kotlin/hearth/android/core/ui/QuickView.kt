@@ -131,14 +131,14 @@ fun QuickViewScreen(
                     Text(if (total > 0) "${formatBytes(done)} of ${formatBytes(total)}" else "Fetching", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 12.dp))
                 }
                 kind == "pdf" -> PdfPages(f)
-                else -> ZoomableImage(f)
+                else -> ZoomableImage(f, title)
             }
         }
     }
 }
 
 @Composable
-private fun ZoomableImage(file: File) {
+private fun ZoomableImage(file: File, title: String) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val state = rememberTransformableState { zoom, pan, _ ->
@@ -150,7 +150,7 @@ private fun ZoomableImage(file: File) {
     if (b == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Could not decode this image", color = Color.White) }; return }
     Image(
         bitmap = b.asImageBitmap(),
-        contentDescription = file.name,
+        contentDescription = title,
         contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize().testTag("quick-image")
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; offset = Offset.Zero }) }

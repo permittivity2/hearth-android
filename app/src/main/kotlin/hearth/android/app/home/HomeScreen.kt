@@ -78,8 +78,10 @@ fun HomeScreen(graph: HearthGraph, session: StoredSession, openUri: (String, Str
 
     LaunchedEffect(session.baseDomain) {
         if (index.abilities.isEmpty()) {
-            loading = true
-            runCatching { graph.loadIndex() }.onFailure { error = it.userMessage() }
+            // the stored index opens the tabs at once (and without a network); the suite's own answer follows
+            val restored = graph.restoreIndex()
+            loading = !restored
+            runCatching { graph.loadIndex() }.onFailure { if (!restored) error = it.userMessage() }
             loading = false
         }
         if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)

@@ -39,6 +39,15 @@ class UpcomingAbilitiesTest {
         assertNull(SearchHit(kind = "note", url = "https://notes.example.com/n/3").mailTarget())
     }
 
+    @Test fun `the search answer takes the daemon's 0 and 1 for its booleans`() {
+        val a = HearthJson.decodeFromString(SearchAnswer.serializer(), """{"q": "x", "sources": ["mail"], "results": {"calendar": {"error": null, "hits": [], "more": 0, "total": 0}, "mail": {"total": 25, "more": 1, "truncated": "0", "hits": [{"kind": "mail", "title": "t", "snippet_html": 1, "folder": "INBOX", "uid": 3}]}}}""")
+        assertFalse(a.results["calendar"]!!.more)
+        assertTrue(a.mail!!.more); assertFalse(a.mail!!.truncated); assertTrue(a.mail!!.hits.single().snippetHtml)
+        val c = HearthJson.decodeFromString(MailChanges.serializer(), """{"mailboxes": [{"name": "INBOX", "changed": [{"uid": 1, "seen": 0}, {"uid": 2, "seen": true}, {"uid": 3, "gone": 1}]}]}""")
+        assertEquals(listOf(false, true, false), c.mailboxes.single().changed.map { it.isSeen })
+        assertTrue(c.mailboxes.single().changed[2].gone)
+    }
+
     @Test fun `the changes answer parses with the fields the server sends`() {
         val c = HearthJson.decodeFromString(MailChanges.serializer(), """{"cursor": "c2", "mailboxes": [{"name": "INBOX", "total": 12, "unseen": 2, "uidvalidity": 1700000000, "uidnext": 4123,
             "changed": [{"uid": 4121, "seen": false, "flags": {"seen": false}, "date": "2026-12-26T10:00:00Z", "from": "Ann <ann@example.com>", "subject": "Hi"}, {"uid": 4100, "gone": true}]}]}""")

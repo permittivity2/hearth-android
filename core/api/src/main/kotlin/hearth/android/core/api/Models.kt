@@ -260,13 +260,13 @@ data class ConnectedApps(val items: List<ConnectedApp> = emptyList(), val total:
 @Serializable
 data class MailChange(
     val uid: Long,
-    val seen: Boolean? = null,
+    @Serializable(with = LooseBooleanOrNull::class) val seen: Boolean? = null,
     val flags: MailFlags? = null,
     val date: String? = null,
     val from: String? = null,
     val subject: String? = null,
     /** Set when the message left the folder (deleted or moved); absent for a new or changed one. */
-    val gone: Boolean = false,
+    @Serializable(with = LooseBoolean::class) val gone: Boolean = false,
 ) {
     val isSeen: Boolean get() = seen ?: flags?.seen ?: false
     fun asHeader(): MailHeader = MailHeader(uid = uid, from = from, subject = subject, date = date, flags = flags ?: MailFlags(seen = isSeen))
@@ -303,7 +303,7 @@ data class SearchHit(
     val kind: String? = null,
     val title: String? = null,
     val snippet: String? = null,
-    @SerialName("snippet_html") val snippetHtml: Boolean = false,
+    @SerialName("snippet_html") @Serializable(with = LooseBoolean::class) val snippetHtml: Boolean = false,
     val `when`: String? = null,
     val url: String? = null,
     /** Mail hits: the folder, and the UID when the suite spells it (else it is read off the webmail link). */
@@ -322,11 +322,11 @@ data class SearchHit(
 @Serializable
 data class SearchSource(
     val total: Long = 0,
-    val more: Boolean = false,
+    @Serializable(with = LooseBoolean::class) val more: Boolean = false,
     val hits: List<SearchHit> = emptyList(),
     val error: String? = null,
     val note: String? = null,
-    val truncated: Boolean = false,
+    @Serializable(with = LooseBoolean::class) val truncated: Boolean = false,
 )
 
 @Serializable

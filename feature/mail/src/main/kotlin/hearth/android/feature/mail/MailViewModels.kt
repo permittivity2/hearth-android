@@ -100,6 +100,13 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
             .onFailure { e -> _state.update { it.copy(loading = false, refreshing = false, error = e.userMessage()) } }
     }
 
+    /** The screen came back (from a message, the compose screen, the outbox): ask again, unless the first load is still on. */
+    fun resumed() {
+        val s = _state.value
+        if (s.loading || s.refreshing || s.fetchedAt == null) return
+        refresh()
+    }
+
     fun loadMore() {
         val s = _state.value
         val before = s.next ?: return

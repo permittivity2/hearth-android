@@ -65,6 +65,13 @@ class DriveViewModel(private val repo: DriveRepository, private val downloader: 
         }
     }
 
+    /** The screen came back (the quick view, a share): ask again, unless the first load is still on. */
+    fun resumed() {
+        val s = _state.value
+        if (s.loading || s.refreshing || s.fetchedAt == null) return
+        refresh()
+    }
+
     fun open(folder: DriveItem) {
         if (!folder.isDir) return
         _state.update { it.copy(crumbs = it.crumbs + Crumb(folder.id, folder.name), items = emptyList(), fetchedAt = null, fromCache = false, error = null) }

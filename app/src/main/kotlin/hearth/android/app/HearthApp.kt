@@ -15,6 +15,7 @@ import hearth.android.feature.notes.RoomNotesCache
 import hearth.android.core.api.AbilityIndex
 import hearth.android.core.api.Account
 import hearth.android.core.api.HearthClient
+import hearth.android.core.api.HearthJson
 import hearth.android.core.api.Suite
 import hearth.android.core.auth.AuthState
 import hearth.android.core.auth.ClientRegistration
@@ -111,12 +112,27 @@ class HearthGraph(private val app: Application) {
     val notes: NotesRepository get() = NotesRepository(client(), notesCache)
     val chat: ChatRepository get() = ChatRepository.stub { _index.value }
 
-    /** Right after a sign-in (and at every start): the index and the account, so the tabs know what the suite offers. */
+    /** The last index and account answer, kept so the app opens without a network (plain preferences: nothing secret in them). */
+    private val indexPrefs = app.getSharedPreferences("hearth-index", Context.MODE_PRIVATE)
+
+    /** The stored index of the signed-in suite, into [index]; false when there is none yet. */
+    fun restoreIndex(): Boolean {
+        val s = sessions.session ?: return false
+        if (_index.value.abilities.isNotEmpty()) return true
+        val idx = indexPrefs.getString("index.${s.baseDomain}", null)?.let { runCatching { AbilityIndex.parse(it) }.getOrNull() } ?: return false
+        if (idx.abilities.isEmpty()) return false
+        _index.value = idx
+        indexPrefs.getString("account.${s.baseDomain}", null)?.let { runCatching { HearthJson.decodeFromString(Account.serializer(), it) }.getOrNull() }?.let { _account.value = it }
+        return true
+    }
+
+    /** Right after a sign-in (and at every start): the index and the account from the suite, so the tabs know what it offers; both kept for the next cold start. */
     suspend fun loadIndex(): AbilityIndex {
         val c = client()
         val idx = c.api.index()
         _index.value = idx
-        runCatching { c.api.account() }.onSuccess { _account.value = it }
+        sessions.session?.let { s -> indexPrefs.edit().putString("index.${s.baseDomain}", HearthJson.encodeToString(AbilityIndex.serializer(), idx)).apply() }
+        runCatching { c.api.account() }.onSuccess { a -> _account.value = a; sessions.session?.let { s -> indexPrefs.edit().putString("account.${s.baseDomain}", HearthJson.encodeToString(Account.serializer(), a)).apply() } }
         return idx
     }
 
@@ -126,8 +142,9 @@ class HearthGraph(private val app: Application) {
         sessions.signIn(session)
         // the lock is on by default from the first sign-in; the first poll sets the bookmark so only later mail notifies
         lock.unlocked()
+        // the periodic check's first run sets the bookmark (it runs at once); one explicit run when the check is off
         jobs.schedulePoll(settings.current.pollMinutes)
-        jobs.pollNow()
+        if (settings.current.pollMinutes <= 0) jobs.pollNow()
     }
 
     suspend fun signOut() {
@@ -137,6 +154,7 @@ class HearthGraph(private val app: Application) {
         _account.value = null
         clientFor = null
         lock.reset()
+        indexPrefs.edit().clear().apply()
         runCatching { cache.clear() }
     }
 

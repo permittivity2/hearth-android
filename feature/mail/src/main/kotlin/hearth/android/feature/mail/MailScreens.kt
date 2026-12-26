@@ -114,6 +114,7 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
+    LaunchedEffect(Unit) { vm.resumed() }
     // load the next page when the last rows come into view
     LaunchedEffect(listState, state.items.size, state.next) {
         snapshotLastVisible(listState) { last -> if (last >= state.items.size - 5 && state.canLoadMore) vm.loadMore() }
