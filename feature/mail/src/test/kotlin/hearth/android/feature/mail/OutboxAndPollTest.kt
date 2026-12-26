@@ -172,4 +172,14 @@ class OutboxAndPollTest {
         assertEquals(listOf(MailSearchHitShape("INBOX", 4120, "Lunch?")), s.hits.map { MailSearchHitShape(it.mailbox, it.uid, it.title) })
     }
     private data class MailSearchHitShape(val mailbox: String, val uid: Long, val title: String)
+
+    @Test fun `a suite whose search has no mail source answers an error the list falls back on`() = runTest {
+        val index = AbilityIndex.parse("""{"abilities": [{"id": "search", "method": "GET", "path": "/api/v1/search"}]}""")
+        val r = repo(index)
+        server.enqueue(json(200, """{"q": "x", "sources": ["mail"], "results": {"notes": {"total": 0, "more": 0, "hits": []}}}"""))
+        val s = r.searchMail("x")
+        assertTrue(s.hits.isEmpty()); assertEquals("the suite searched no mail", s.error)
+        server.enqueue(json(200, """{"q": "x", "sources": ["mail"], "results": {"mail": {"total": 0, "more": 0, "hits": [], "error": "could not search: the mail server did not answer"}}}"""))
+        assertEquals("could not search: the mail server did not answer", r.searchMail("x").error)
+    }
 }

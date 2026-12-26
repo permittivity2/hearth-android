@@ -93,10 +93,18 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         }
     }
 
+    /** The suite's one-box search over all folders; when it has no mail source (or breaks), the folder's own search instead. */
     private suspend fun runSearch(q: String) {
         _state.update { it.copy(loading = it.hits == null, refreshing = it.hits != null, error = null) }
-        runCatching { repo.searchMail(q) }
-            .onSuccess { r -> _state.update { it.copy(loading = false, refreshing = false, hits = r.hits, hitsTotal = r.total, hitsNote = listOfNotNull(r.error, r.note).joinToString(". ").ifBlank { null }, next = null, fetchedAt = System.currentTimeMillis(), fromCache = false) } }
+        val r = runCatching { repo.searchMail(q) }.getOrElse { e -> folderSearch(q, because = e.userMessage()); return }
+        val problem = r.error
+        if (r.hits.isEmpty() && problem != null) { folderSearch(q, because = problem); return }
+        _state.update { it.copy(loading = false, refreshing = false, hits = r.hits, hitsTotal = r.total, hitsNote = listOfNotNull(r.error, r.note).joinToString(". ").ifBlank { null }, next = null, fetchedAt = System.currentTimeMillis(), fromCache = false) }
+    }
+
+    private suspend fun folderSearch(q: String, because: String) {
+        runCatching { repo.page(_state.value.mailbox, q = q) }
+            .onSuccess { page -> _state.update { it.copy(loading = false, refreshing = false, hits = null, items = page.items, total = page.total, next = page.next, fetchedAt = System.currentTimeMillis(), fromCache = false, notice = "Searched ${it.mailbox} only: $because") } }
             .onFailure { e -> _state.update { it.copy(loading = false, refreshing = false, error = e.userMessage()) } }
     }
 

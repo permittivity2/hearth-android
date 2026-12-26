@@ -45,7 +45,8 @@ export ANDROID_HOME=$HOME/Android/Sdk          # or sdk.dir in local.properties
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The Compose UI tests run on a device or emulator: `./gradlew connectedDebugAndroidTest`.
+The device tests (the onboarding's Compose UI, the Room DAOs, the lock screen and the cache-age line) run on a device or
+emulator: `./gradlew connectedDebugAndroidTest`.
 
 On **gamer** (the project's build machine): the checkout is `~/git/hearth-android`; the system has JREs only, so point
 Gradle at the JDK it provisioned: `export JAVA_HOME=$HOME/.gradle/jdks/eclipse_adoptium-17-amd64-linux.2` (Android

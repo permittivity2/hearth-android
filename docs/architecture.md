@@ -49,7 +49,9 @@ person's data beyond what they download; every screen asks the API and shows its
 5. The redirect returns to AppAuth's `RedirectUriReceiverActivity`; `TokenEndpoint.exchangeCode` trades the code
    and verifier for `{access_token, refresh_token, expires_in, scope}`; `SessionManager.signIn` keeps
    `StoredSession` (suite, address, client id, the metadata, the tokens) in the encrypted store.
-6. `HearthGraph.loadIndex` fetches `GET /api/v1` and `GET /api/v1/account`; the tabs follow the index.
+6. `HearthGraph.loadIndex` fetches `GET /api/v1` and `GET /api/v1/account`; the tabs follow the index. Both answers
+   are kept in plain preferences (`hearth-index`), so a cold start without a network opens the tabs from the last
+   answer (`restoreIndex`) and the lists from their cache; the live answer replaces them when it comes.
 
 Refresh: OkHttp's authenticator sees a 401, `SessionManager.refresh` posts `grant_type=refresh_token` to the
 login once (other callers wait), stores the new pair and the call is retried; a second 401 surfaces. The login
