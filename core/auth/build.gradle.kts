@@ -10,6 +10,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
+        // AppAuth's manifest wants the redirect scheme; the app sets its applicationId, this module's own test build a stand-in
+        manifestPlaceholders["appAuthRedirectScheme"] = "hearth.auth.test"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
