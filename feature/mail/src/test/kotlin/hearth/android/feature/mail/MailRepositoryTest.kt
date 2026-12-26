@@ -24,7 +24,7 @@ class MailRepositoryTest {
     private fun json(body: String) = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(body)
     private fun repo(index: AbilityIndex = AbilityIndex.EMPTY): MailRepository {
         val suite = Suite("example.test", server.url("/"), server.url("/"), server.url("/"))
-        return MailRepository(HearthClient(suite, FixedToken("t"), userAgent = "test")) { index }
+        return MailRepository(HearthClient(suite, FixedToken("t"), userAgent = "test"), { index })
     }
 
     @Test fun `pages follow next as before`() = runTest {

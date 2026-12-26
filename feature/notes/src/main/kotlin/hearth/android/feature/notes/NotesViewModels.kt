@@ -12,23 +12,41 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-data class NotesListState(val notes: List<Note> = emptyList(), val query: String = "", val loading: Boolean = false, val error: String? = null, val notice: String? = null)
+data class NotesListState(
+    val notes: List<Note> = emptyList(),
+    val query: String = "",
+    val loading: Boolean = false,
+    val refreshing: Boolean = false,
+    val fetchedAt: Long? = null,
+    val fromCache: Boolean = false,
+    val error: String? = null,
+    val notice: String? = null,
+)
 
 class NotesListViewModel(private val repo: NotesRepository) : ViewModel() {
     private val _state = MutableStateFlow(NotesListState())
     val state: StateFlow<NotesListState> = _state.asStateFlow()
     private var searchJob: Job? = null
+    private var cached: List<Note> = emptyList()
 
-    init { refresh() }
+    init {
+        viewModelScope.launch {
+            repo.cachedList()?.let { c -> cached = c.notes; _state.update { it.copy(notes = c.notes, fetchedAt = c.fetchedAt, fromCache = true) } }
+            refresh()
+        }
+    }
 
     fun refresh() {
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
-            runCatching { repo.list(query = _state.value.query) }
-                .onSuccess { notes -> _state.update { it.copy(loading = false, notes = notes) } }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
+            _state.update { it.copy(loading = it.notes.isEmpty(), refreshing = it.notes.isNotEmpty(), error = null) }
+            val q = _state.value.query
+            runCatching { repo.list(query = q) }
+                .onSuccess { notes -> if (q.isBlank()) cached = notes; _state.update { it.copy(loading = false, refreshing = false, notes = notes, fetchedAt = System.currentTimeMillis(), fromCache = false) } }
+                .onFailure { e -> _state.update { it.copy(loading = false, refreshing = false, notes = if (it.fromCache || e.isNoConnection()) repo.searchCached(cached, q) else it.notes, error = e.userMessage()) } }
         }
     }
+
+    private fun Throwable.isNoConnection() = this is hearth.android.core.api.ApiError && status == 0
 
     /** Searches as the person types, a third of a second after the last key. */
     fun search(q: String) {
@@ -56,6 +74,8 @@ data class NoteState(
     val stale: Note? = null,
     val saved: Boolean = false,
     val trashed: Boolean = false,
+    val fetchedAt: Long? = null,
+    val fromCache: Boolean = false,
 )
 
 /** One note: read, edit and save on its revision; or a new one when [id] is null. */
@@ -69,8 +89,10 @@ class NoteViewModel(private val repo: NotesRepository, private val id: Long?) : 
         val id = id ?: return
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null, stale = null) }
+            val cached = repo.cachedNote(id)
+            if (cached != null) _state.update { it.copy(note = cached.note, loading = false, fetchedAt = cached.fetchedAt, fromCache = true) }
             runCatching { repo.get(id) }
-                .onSuccess { n -> _state.update { it.copy(note = n, loading = false) } }
+                .onSuccess { n -> _state.update { it.copy(note = n, loading = false, fetchedAt = System.currentTimeMillis(), fromCache = false) } }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
         }
     }

@@ -24,6 +24,9 @@ data class DriveState(
     val items: List<DriveItem> = emptyList(),
     val truncated: Boolean = false,
     val loading: Boolean = false,
+    val refreshing: Boolean = false,
+    val fetchedAt: Long? = null,
+    val fromCache: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
     val busy: Set<Long> = emptySet(),
@@ -41,43 +44,52 @@ class DriveViewModel(private val repo: DriveRepository, private val downloader: 
     private val _state = MutableStateFlow(DriveState(crumbs = listOfNotNull(Crumb(null, "Drive"), startAt?.takeIf { it.id != null })))
     val state: StateFlow<DriveState> = _state.asStateFlow()
 
-    init { refresh() }
+    init { openFromCacheThenRefresh() }
+
+    /** The folder's copy on the phone first, then the suite. */
+    private fun openFromCacheThenRefresh() {
+        val id = _state.value.folderId
+        viewModelScope.launch {
+            repo.cachedListing(id)?.let { c -> _state.update { if (it.folderId == id) it.copy(items = c.items, fetchedAt = c.fetchedAt, fromCache = true) else it } }
+            refresh()
+        }
+    }
 
     fun refresh() {
         val id = _state.value.folderId
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
+            _state.update { it.copy(loading = it.items.isEmpty(), refreshing = it.items.isNotEmpty(), error = null) }
             runCatching { repo.list(id) }
-                .onSuccess { l -> _state.update { it.copy(loading = false, items = l.items, truncated = l.truncated) } }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
+                .onSuccess { l -> _state.update { if (it.folderId == id) it.copy(loading = false, refreshing = false, items = l.items, truncated = l.truncated, fetchedAt = System.currentTimeMillis(), fromCache = false) else it } }
+                .onFailure { e -> _state.update { it.copy(loading = false, refreshing = false, error = e.userMessage()) } }
         }
     }
 
     fun open(folder: DriveItem) {
         if (!folder.isDir) return
-        _state.update { it.copy(crumbs = it.crumbs + Crumb(folder.id, folder.name), items = emptyList()) }
-        refresh()
+        _state.update { it.copy(crumbs = it.crumbs + Crumb(folder.id, folder.name), items = emptyList(), fetchedAt = null, fromCache = false, error = null) }
+        openFromCacheThenRefresh()
     }
 
     /** Back to a crumb (the Up button goes to the one before the last). Returns false at the top. */
     fun up(): Boolean {
         val crumbs = _state.value.crumbs
         if (crumbs.size <= 1) return false
-        _state.update { it.copy(crumbs = crumbs.dropLast(1), items = emptyList()) }
-        refresh()
+        _state.update { it.copy(crumbs = crumbs.dropLast(1), items = emptyList(), fetchedAt = null, fromCache = false, error = null) }
+        openFromCacheThenRefresh()
         return true
     }
 
     fun jumpTo(index: Int) {
         val crumbs = _state.value.crumbs
         if (index !in crumbs.indices || index == crumbs.lastIndex) return
-        _state.update { it.copy(crumbs = crumbs.take(index + 1), items = emptyList()) }
-        refresh()
+        _state.update { it.copy(crumbs = crumbs.take(index + 1), items = emptyList(), fetchedAt = null, fromCache = false, error = null) }
+        openFromCacheThenRefresh()
     }
 
     fun mkdir(name: String) = act { repo.mkdir(_state.value.folderId, name).also { r -> notice(r.notice ?: "Folder $name created.") }; refresh() }
     fun rename(item: DriveItem, name: String) = act(item.id) { repo.rename(item.id, name).also { r -> notice(r.notice ?: "Renamed to $name.") }; refresh() }
-    fun trash(item: DriveItem) = act(item.id) { repo.trash(item.id).also { r -> notice(r.notice ?: "${item.name} moved to the trash.") }; refresh() }
+    fun trash(item: DriveItem) = act(item.id) { repo.trash(_state.value.folderId, item.id).also { r -> notice(r.notice ?: "${item.name} moved to the trash.") }; refresh() }
 
     fun shareLink(item: DriveItem, onLink: (String) -> Unit) = act(item.id) { val url = repo.shareLink(item.id); onLink(url); notice("Link copied: good for 7 days.") }
 
@@ -99,7 +111,14 @@ class DriveViewModel(private val repo: DriveRepository, private val downloader: 
             var uploaded = 0
             val skipped = mutableListOf<String>()
             try {
-                for (batch in DriveRepository.batches(parts)) {
+                val (big, small) = parts.partition { repo.needsChunks(it) }
+                for (p in big) {
+                    if (!repo.hasChunkedUploads) { skipped += repo.tooBig(p); doneBefore += p.size; continue }
+                    repo.uploadChunked(folderId, p) { done, _ -> _state.update { it.copy(upload = UploadProgress(doneBefore + done, total, parts.size)) } }
+                    doneBefore += p.size
+                    uploaded += 1
+                }
+                for (batch in DriveRepository.batches(small)) {
                     val r = repo.upload(folderId, batch) { done, _ -> _state.update { it.copy(upload = UploadProgress(doneBefore + done, total, parts.size)) } }
                     doneBefore += batch.sumOf { if (it.size > 0) it.size else 0L }
                     uploaded += r.uploaded

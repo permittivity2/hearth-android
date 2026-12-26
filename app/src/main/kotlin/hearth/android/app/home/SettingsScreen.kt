@@ -32,6 +32,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import hearth.android.app.BuildConfig
 import hearth.android.app.HearthGraph
+import hearth.android.app.Settings
+import hearth.android.app.lock.lockUnavailableReason
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
+import androidx.compose.ui.Alignment
 import hearth.android.core.api.Suite
 import hearth.android.core.ui.ConfirmDialog
 import hearth.android.core.ui.KeyValueRow
@@ -49,6 +57,10 @@ fun SettingsScreen(graph: HearthGraph, onAbout: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var confirmSignOut by remember { mutableStateOf(false) }
+    val settings by graph.settings.state.collectAsStateWithLifecycle()
+    var cacheSize by remember { mutableStateOf(graph.cache.sizeBytes()) }
+    var cleared by remember { mutableStateOf(false) }
+    var checked by remember { mutableStateOf(false) }
     val suite = session?.let { Suite.of(it.baseDomain) }
     fun open(url: String) = context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 
@@ -65,7 +77,28 @@ fun SettingsScreen(graph: HearthGraph, onAbout: () -> Unit) {
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
             SectionLabel("Checking for new mail")
-            ListRow("Every 15 minutes", subtitle = "Background checks and notifications come with the next release; for now pull the list to refresh.")
+            var pollMenu by remember { mutableStateOf(false) }
+            Box { ListRow(Settings.pollLabel(settings.pollMinutes), subtitle = if (settings.pollMinutes > 0) "The app asks ${session?.baseDomain} for new mail in the background and notifies you of each new message." else "No background checks; pull the list to refresh.", modifier = Modifier.clickable { pollMenu = true })
+                DropdownMenu(expanded = pollMenu, onDismissRequest = { pollMenu = false }) {
+                    Settings.POLL_CHOICES.forEach { m -> DropdownMenuItem(text = { Text(Settings.pollLabel(m)) }, onClick = { pollMenu = false; graph.settings.update { it.copy(pollMinutes = m) }; graph.settingsChanged() }) }
+                } }
+            SwitchRow("Notify me of new mail", checked = settings.notifyNewMail, enabled = settings.pollMinutes > 0, onChange = { on -> graph.settings.update { it.copy(notifyNewMail = on) } })
+            ListRow("Check now", subtitle = "One check right away.", modifier = Modifier.clickable { graph.jobs.pollNow(); checked = true })
+            if (checked) Text("Checking in the background; new messages are notified.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+            SectionLabel("Lock")
+            val lockReason = lockUnavailableReason(context)
+            SwitchRow("Lock the app", checked = settings.lockEnabled && lockReason == null, enabled = lockReason == null,
+                subtitle = lockReason ?: "Your fingerprint, face or the phone's screen lock is asked when the app opens and after ${settings.lockAfterSeconds / 60} minutes in the background.",
+                onChange = { on -> graph.settings.update { it.copy(lockEnabled = on) }; graph.settingsChanged() })
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+            SectionLabel("On this phone")
+            ListRow("Cached lists", subtitle = "The newest headers of each folder, your notes and the drive's listings, ${formatBytes(cacheSize)} on this phone, so the lists open at once. Tap to clear.",
+                modifier = Modifier.clickable { scope.launch { graph.cache.clear(); cacheSize = graph.cache.sizeBytes(); cleared = true } })
+            if (cleared) Text("Cleared. The lists fill again from the suite.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
             SectionLabel("On the web")
             suite?.let { s ->
@@ -102,5 +135,21 @@ fun AboutScreen(graph: HearthGraph, onBack: () -> Unit) {
             Text("A client of a Hearth suite's API: mail, drive and notes as you, signed in through the suite's own login. No analytics, no crash reporting, nothing leaves your phone but the calls to your suite.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
         }
+    }
+}
+
+
+/** A row with a switch at its end. */
+@Composable
+fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null, enabled: Boolean = true) {
+    Column {
+        Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }

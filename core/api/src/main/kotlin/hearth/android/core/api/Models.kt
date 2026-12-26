@@ -254,3 +254,90 @@ data class ConnectedApp(
 
 @Serializable
 data class ConnectedApps(val items: List<ConnectedApp> = emptyList(), val total: Long = 0)
+
+// ---- mail changes (the poll; `mail-changes`, UpcomingAbilities) --------------------------------------------------------
+
+@Serializable
+data class MailChange(
+    val uid: Long,
+    val seen: Boolean? = null,
+    val flags: MailFlags? = null,
+    val date: String? = null,
+    val from: String? = null,
+    val subject: String? = null,
+    /** Set when the message left the folder (deleted or moved); absent for a new or changed one. */
+    val gone: Boolean = false,
+) {
+    val isSeen: Boolean get() = seen ?: flags?.seen ?: false
+    fun asHeader(): MailHeader = MailHeader(uid = uid, from = from, subject = subject, date = date, flags = flags ?: MailFlags(seen = isSeen))
+}
+
+@Serializable
+data class MailboxChanges(
+    val name: String,
+    val total: Long = 0,
+    val unseen: Long = 0,
+    val uidvalidity: Long? = null,
+    val uidnext: Long? = null,
+    val changed: List<MailChange> = emptyList(),
+)
+
+@Serializable
+data class MailChanges(val cursor: String? = null, val mailboxes: List<MailboxChanges> = emptyList())
+
+// ---- chunked uploads (`drive-upload-start|part|finish|cancel`, UpcomingAbilities) -------------------------------------
+
+@Serializable
+data class UploadStartRequest(@SerialName("parent_id") val parentId: Long? = null, val name: String, val size: Long, val sha256: String? = null)
+
+@Serializable
+data class UploadStartResult(@SerialName("upload_id") val uploadId: String, @SerialName("part_size") val partSize: Long = 8L * 1024 * 1024, val expires: String? = null)
+
+@Serializable
+data class UploadPartResult(val ok: Boolean = true, val part: Int? = null, val received: Long? = null)
+
+// ---- search (`search`: one box over everything the suite runs) ----------------------------------------------------------
+
+@Serializable
+data class SearchHit(
+    val kind: String? = null,
+    val title: String? = null,
+    val snippet: String? = null,
+    @SerialName("snippet_html") val snippetHtml: Boolean = false,
+    val `when`: String? = null,
+    val url: String? = null,
+    /** Mail hits: the folder, and the UID when the suite spells it (else it is read off the webmail link). */
+    val folder: String? = null,
+    val uid: Long? = null,
+    val size: Long? = null,
+) {
+    /** The message a mail hit names: (folder, uid), from the fields or the `_mbox`/`_uid` of its webmail link. */
+    fun mailTarget(): Pair<String, Long>? {
+        val box = folder ?: url?.let { Regex("[?&]_mbox=([^&]+)").find(it)?.groupValues?.get(1) }?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+        val id = uid ?: url?.let { Regex("[?&]_uid=(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+        return if (box != null && id != null) box to id else null
+    }
+}
+
+@Serializable
+data class SearchSource(
+    val total: Long = 0,
+    val more: Boolean = false,
+    val hits: List<SearchHit> = emptyList(),
+    val error: String? = null,
+    val note: String? = null,
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class SearchAnswer(
+    val q: String = "",
+    val sources: List<String> = emptyList(),
+    val results: Map<String, SearchSource> = emptyMap(),
+) {
+    val mail: SearchSource? get() = results["mail"]
+}
+
+/** The mail hits of a `search`, each naming the message it found. */
+data class MailSearchHit(val mailbox: String, val uid: Long, val title: String, val snippet: String?, val `when`: String?)
+data class MailSearch(val hits: List<MailSearchHit>, val total: Long, val more: Boolean = false, val error: String? = null, val note: String? = null)

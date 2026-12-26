@@ -16,15 +16,25 @@ person's data beyond what they download; every screen asks the API and shows its
   `TokenStore` (`EncryptedTokenStore` over EncryptedSharedPreferences; an in-memory one for tests), `SessionManager`
   (the `AccessTokenProvider`: single-flight refresh after a 401 or ahead of expiry; `invalid_grant` signs out),
   `AuthFlow` (AppAuth: the authorization request with PKCE S256, the Custom Tab, the redirect's code).
+- **core/cache** -- Room: the folders, each folder's newest headers, the notes (bodies once read), the drive's
+  listings, the outbox and the background check's bookmarks (`HearthDatabase`, `HearthCache`); the models' mappings.
+  `docs/offline-and-background.md`.
 - **core/ui** -- `HearthTheme` (the stock skin's tokens as Material 3 colour schemes, sharp corners), `ErrorBanner`,
   `LoadingBox`, `EmptyState`, `ListRow`, the dialogs, `formatBytes`/`formatStamp`.
-- **feature/mail, feature/drive, feature/notes** -- a repository over `HearthClient`, view models holding one
-  screen's state as a `StateFlow`, Compose screens, a navigation graph. **feature/chat** -- `ChatRepository`
+- **feature/mail, feature/drive, feature/notes** -- a repository over `HearthClient` and a cache interface
+  (`MailCache`, `DriveCache`, `NotesCache`: Room-backed in the app, in memory in tests), view models holding one
+  screen's state as a `StateFlow` (the cache first, then the suite), Compose screens, a navigation graph. Mail
+  also holds `OutboxSender` (the queued messages, the server's sentence on a refusal) and `MailPoller`
+  (`mail-changes` when the index has it, else `mail-list` by UID), both pure. **feature/chat** -- `ChatRepository`
   (a stub over the index) and a screen that says what the suite offers.
 - **app** -- `HearthGraph` (the object graph), `MainActivity` (onboarding or home by the auth state; the connect
   link from an Intent), `OnboardingScreen` (three ways in), `ConnectScreen`/`ConnectViewModel` (the sign-in steps),
   `HomeScreen` (the bottom bar from the index, the nested graphs), `SettingsScreen`/`AboutScreen`,
-  `MediaStoreDownloader` (Downloads/Hearth with notifications), `ShareReceiverActivity` (the share sheet).
+  `MediaStoreDownloader` (Downloads/Hearth with notifications), `ShareReceiverActivity` (the share sheet),
+  `AppSettings` (the poll interval, notifications, the lock), `lock/` (`LockPolicy` -- a cold start and five minutes
+  in the background -- `AppLock`, the `LockScreen` over `BiometricPrompt`), `work/` (`OutboxWorker`,
+  `MailPollWorker`, `BackgroundJobs`, `MailNotifier`: one notification per new message, grouped, opening it).
+  `core/ui`'s `QuickViewScreen` shows images and PDFs in the app; `CacheAgeLine` says where a list came from.
 
 ## Sign-in
 1. `ConnectTarget(baseDomain, email?)` from a QR code, a connect link or the keyboard.
@@ -52,11 +62,13 @@ client id stays (it is the app's, not the person's).
 ## What the app does not do
 No IMAP, WebDAV or CalDAV: the API relays mail, drive and notes. No admin abilities (an app token can never hold
 the admin scope). No calendar/contacts/account administration: the web pages do those; Settings links to the
-account page. No offline cache yet (M1), no push (M1/M2: WorkManager polling, then UnifiedPush).
+account page. No push: a WorkManager check every 15 minutes (`docs/offline-and-background.md`); UnifiedPush is M2.
 
 ## Tests
 JVM unit tests with MockWebServer: `core/api` (the suite, the error words, the index, every family's happy path
 and an error sentence, the 401 refresh, downloads with Range, uploads), `core/auth` (discovery, registration
 incl. the refused redirect scheme, the token endpoint, the session manager's refresh/sign-out), the features'
-repositories (paging by `before`, batches, stale revisions, Markdown), the connect link. A Compose UI test for the
-onboarding's three ways in runs on a device (`connectedDebugAndroidTest`).
+repositories (paging by `before`, batches, stale revisions, Markdown, the cache behind each, the outbox's three
+outcomes, the poll with `mail-changes` and without, the one-box search, the chunked upload and its refusal), the
+connect link, the lock policy, the cache-age words. On a device (`connectedDebugAndroidTest`): the onboarding's three
+ways in, the Room DAOs, the lock screen, the cache-age line.

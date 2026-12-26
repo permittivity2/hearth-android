@@ -56,6 +56,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import hearth.android.core.api.Note
+import hearth.android.core.ui.CacheAgeLine
 import hearth.android.core.ui.ConfirmDialog
 import hearth.android.core.ui.EmptyState
 import hearth.android.core.ui.ErrorBanner
@@ -81,7 +82,8 @@ fun NotesListScreen(repo: NotesRepository, onOpen: (Long) -> Unit, onNew: () -> 
             OutlinedTextField(value = state.query, onValueChange = { vm.search(it) }, placeholder = { Text("Search notes") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 trailingIcon = { if (state.query.isNotEmpty()) IconButton(onClick = { vm.search("") }) { Icon(Icons.Default.Close, "Clear") } })
-            state.error?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
+            CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing, failed = state.error?.takeIf { state.notes.isNotEmpty() })
+            state.error?.takeIf { state.notes.isEmpty() }?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
             when {
                 state.loading && state.notes.isEmpty() -> LoadingBox(label = "Loading notes")
                 state.notes.isEmpty() && state.error == null -> EmptyState(if (state.query.isBlank()) "No notes yet" else "No note matches", detail = if (state.query.isBlank()) "Write the first one with the + button." else null, icon = Icons.AutoMirrored.Filled.Note)
@@ -147,7 +149,8 @@ fun NoteScreen(repo: NotesRepository, id: Long?, onBack: () -> Unit) {
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            state.error?.let { ErrorBanner(it, onRetry = if (state.stale != null) null else ({ vm.load() })) }
+            if (!editing && state.fromCache) CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.loading, failed = state.error)
+            state.error?.takeIf { !(state.fromCache && !editing) }?.let { ErrorBanner(it, onRetry = if (state.stale != null) null else ({ vm.load() })) }
             if (state.stale != null) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Reload the newer text and keep editing from it?", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 TextButton(onClick = { vm.takeStale(); state.stale?.let { title = it.title ?: ""; body = it.body ?: "" } }) { Text("Reload") }

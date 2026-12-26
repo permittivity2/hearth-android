@@ -4,6 +4,14 @@ import android.app.Application
 import android.content.Context
 import android.util.Log
 import hearth.android.app.io.MediaStoreDownloader
+import hearth.android.app.lock.AppLock
+import hearth.android.app.lock.LockPolicy
+import hearth.android.app.work.BackgroundJobs
+import hearth.android.app.work.MailNotifier
+import hearth.android.core.cache.HearthCache
+import hearth.android.feature.drive.RoomDriveCache
+import hearth.android.feature.mail.RoomMailCache
+import hearth.android.feature.notes.RoomNotesCache
 import hearth.android.core.api.AbilityIndex
 import hearth.android.core.api.Account
 import hearth.android.core.api.HearthClient
@@ -70,6 +78,17 @@ class HearthGraph(private val app: Application) {
     val sessions = SessionManager(tokenStore, tokenEndpoint)
     val downloader = MediaStoreDownloader(app)
 
+    /** The phone's copy of the suite's lists (Room), the outbox and the poll's bookmarks. */
+    val cache: HearthCache = HearthCache.open(app)
+    private val mailCache = RoomMailCache(cache)
+    private val driveCache = RoomDriveCache(cache)
+    private val notesCache = RoomNotesCache(cache)
+
+    val settings = AppSettings(app.getSharedPreferences("hearth-settings", Context.MODE_PRIVATE))
+    val lock = AppLock(LockPolicy(settings.current.lockAfterSeconds * 1000L), enabled = { settings.current.lockEnabled && sessions.isSignedIn })
+    val notifier = MailNotifier(app)
+    val jobs = BackgroundJobs(app)
+
     private val _index = MutableStateFlow(AbilityIndex.EMPTY)
     /** The ability index of the signed-in suite, fetched at sign-in; the tabs follow it. */
     val index: StateFlow<AbilityIndex> = _index.asStateFlow()
@@ -87,9 +106,9 @@ class HearthGraph(private val app: Application) {
         return c
     }
 
-    val mail: MailRepository get() = MailRepository(client()) { _index.value }
-    val drive: DriveRepository get() = DriveRepository(client())
-    val notes: NotesRepository get() = NotesRepository(client())
+    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache)
+    val drive: DriveRepository get() = DriveRepository(client(), { _index.value }, driveCache)
+    val notes: NotesRepository get() = NotesRepository(client(), notesCache)
     val chat: ChatRepository get() = ChatRepository.stub { _index.value }
 
     /** Right after a sign-in (and at every start): the index and the account, so the tabs know what the suite offers. */
@@ -105,13 +124,26 @@ class HearthGraph(private val app: Application) {
         _index.value = AbilityIndex.EMPTY
         _account.value = null
         sessions.signIn(session)
+        // the lock is on by default from the first sign-in; the first poll sets the bookmark so only later mail notifies
+        lock.unlocked()
+        jobs.schedulePoll(settings.current.pollMinutes)
+        jobs.pollNow()
     }
 
     suspend fun signOut() {
+        jobs.cancelAll()
         sessions.revokeAndSignOut()
         _index.value = AbilityIndex.EMPTY
         _account.value = null
         clientFor = null
+        lock.reset()
+        runCatching { cache.clear() }
+    }
+
+    /** Settings changed: the poll follows the interval, the lock its switch. */
+    fun settingsChanged() {
+        jobs.schedulePoll(if (sessions.isSignedIn) settings.current.pollMinutes else 0)
+        lock.settingChanged()
     }
 
     val authState: StateFlow<AuthState> get() = sessions.state

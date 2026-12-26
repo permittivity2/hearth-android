@@ -9,6 +9,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import okio.source
 import java.io.IOException
@@ -104,6 +105,53 @@ class HearthFiles(private val suite: Suite, private val http: OkHttpClient) {
             if (!response.isSuccessful) throw ApiError.from(response)
             HearthJson.decodeFromString(DriveUploadResult.serializer(), response.body.string())
         }
+    }
+
+    /**
+     * `POST /api/v1/mail/send` as `multipart/form-data` (the suite's record lists `file`): the fields of
+     * [SendMailRequest] as form fields (the lists one field per address), one `file` part per attachment picked on the
+     * phone and one `drive_id` field per file attached from the drive, with progress over the attachments' bytes.
+     */
+    suspend fun sendMailMultipart(request: SendMailRequest, files: List<UploadPart>, driveIds: List<Long> = emptyList(), progress: Progress? = null): SendMailResult = withContext(Dispatchers.IO) {
+        val total = files.sumOf { if (it.size >= 0) it.size else 0L }
+        var done = 0L
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+        request.to.forEach { multipart.addFormDataPart("to", it) }
+        request.cc.forEach { multipart.addFormDataPart("cc", it) }
+        request.bcc.forEach { multipart.addFormDataPart("bcc", it) }
+        multipart.addFormDataPart("subject", request.subject)
+        multipart.addFormDataPart("text", request.text)
+        request.from?.let { multipart.addFormDataPart("from", it) }
+        request.inReplyTo?.let { multipart.addFormDataPart("in_reply_to", it) }
+        driveIds.forEach { multipart.addFormDataPart("drive_id", it.toString()) }
+        for (part in files) multipart.addFormDataPart("file", part.fileName, StreamRequestBody(part) { n -> done += n; progress?.invoke(done, total) })
+        val req = Request.Builder().url(suite.api(Abilities.Paths.MAIL_SEND)).post(multipart.build()).build()
+        http.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) throw ApiError.from(response)
+            HearthJson.decodeFromString(SendMailResult.serializer(), response.body.string())
+        }
+    }
+
+    /** `PUT /api/v1/drive/uploads/<id>/<n>`: one part's bytes of a chunked upload (UpcomingAbilities). */
+    suspend fun uploadPart(uploadId: String, n: Int, bytes: ByteArray, length: Int = bytes.size): UploadPartResult = withContext(Dispatchers.IO) {
+        val path = UpcomingAbilities.Paths.DRIVE_UPLOAD_PART.replace("{id}", uploadId).replace("{n}", n.toString())
+        val body = bytes.toRequestBody("application/octet-stream".toMediaTypeOrNull(), 0, length)
+        val req = Request.Builder().url(suite.api(path)).put(body).build()
+        http.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) throw ApiError.from(response)
+            val text = response.body.string()
+            if (text.isBlank()) UploadPartResult(part = n, received = length.toLong()) else runCatching { HearthJson.decodeFromString(UploadPartResult.serializer(), text) }.getOrDefault(UploadPartResult(part = n))
+        }
+    }
+
+    /** SHA-256 of a part's bytes as lower-case hex, streaming (the file is read once for it). */
+    suspend fun sha256Of(part: UploadPart): String = withContext(Dispatchers.IO) {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        part.open().use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) { coroutineContext.ensureActive(); val n = input.read(buffer); if (n < 0) break; md.update(buffer, 0, n) }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
     }
 
     companion object {

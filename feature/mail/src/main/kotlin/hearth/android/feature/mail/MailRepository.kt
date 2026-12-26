@@ -10,8 +10,17 @@ import hearth.android.core.api.Downloader
 import hearth.android.core.api.FlagMailRequest
 import hearth.android.core.api.HearthClient
 import hearth.android.core.api.MailAttachment
+import hearth.android.core.api.MailHeader
+import hearth.android.core.api.MailChanges
+import hearth.android.core.api.Progress
+import hearth.android.core.api.UploadPart
+import hearth.android.core.api.hasMailChanges
+import hearth.android.core.api.hasSearch
+import hearth.android.core.api.mailSendTakesFiles
 import hearth.android.core.api.MailMessage
 import hearth.android.core.api.MailPage
+import hearth.android.core.api.MailSearch
+import hearth.android.core.api.MailSearchHit
 import hearth.android.core.api.Mailbox
 import hearth.android.core.api.MoveMailRequest
 import hearth.android.core.api.SavedFile
@@ -24,34 +33,80 @@ import java.io.OutputStream
  * Mail through the API's `mail-*` family (`docs/api.md`, "Mail"): the folders, pages of headers by UID, one message,
  * its attachments' bytes, send, move, flags, trash. The API opens the mailbox as the person over IMAP for each call.
  */
-class MailRepository(private val client: HearthClient, private val index: () -> AbilityIndex) {
+class MailRepository(private val client: HearthClient, private val index: () -> AbilityIndex, val cache: MailCache = InMemoryMailCache()) {
 
-    suspend fun mailboxes(): List<Mailbox> = apiCall { client.api.mailboxes().items }
+    /** The folders from the suite; the cache is refreshed with them. */
+    suspend fun mailboxes(): List<Mailbox> = apiCall { client.api.mailboxes().items }.also { runCatching { cache.putMailboxes(it) } }
 
-    /** One page, newest first; pass the page's `next` as [before] for the older ones. */
-    suspend fun page(mailbox: String, before: Long? = null, q: String? = null, limit: Int = 50): MailPage =
-        apiCall { client.api.mailList(mailbox = mailbox, limit = limit, before = before, q = q?.takeIf { it.isNotBlank() }) }
+    /** The folders as the phone last saw them, with their age; null before the first answer. */
+    suspend fun cachedMailboxes(): CachedList<Mailbox>? = runCatching { cache.mailboxes() }.getOrNull()
+
+    /** A folder's newest headers as the phone last saw them, with their age; null before the first answer. */
+    suspend fun cachedHeaders(mailbox: String): CachedList<MailHeader>? = runCatching { cache.headers(mailbox) }.getOrNull()
+
+    /**
+     * One page, newest first; pass the page's `next` as [before] for the older ones. The first page of a folder
+     * (no `before`, no search) replaces the folder's cache.
+     */
+    suspend fun page(mailbox: String, before: Long? = null, q: String? = null, limit: Int = 50): MailPage {
+        val page = apiCall { client.api.mailList(mailbox = mailbox, limit = limit, before = before, q = q?.takeIf { it.isNotBlank() }) }
+        if (before == null && q.isNullOrBlank()) runCatching { cache.putPage(mailbox, page.items) }
+        return page
+    }
+
+    /** The newest [limit] headers of a folder without touching the cache's page (the poll's fallback). */
+    suspend fun newest(mailbox: String, limit: Int = 20): MailPage = apiCall { client.api.mailList(mailbox = mailbox, limit = limit) }
 
     suspend fun read(mailbox: String, uid: Long): MailMessage = apiCall { client.api.mailRead(uid, mailbox) }
 
-    suspend fun markSeen(mailbox: String, uid: Long, seen: Boolean = true) = apiCall { client.api.mailFlag(uid, FlagMailRequest(mailbox = mailbox, seen = seen)) }
-    suspend fun flag(mailbox: String, uid: Long, flagged: Boolean) = apiCall { client.api.mailFlag(uid, FlagMailRequest(mailbox = mailbox, flagged = flagged)) }
-    suspend fun move(mailbox: String, uid: Long, to: String) = apiCall { client.api.mailMove(uid, MoveMailRequest(mailbox = mailbox, to = to)) }
-    suspend fun trash(mailbox: String, uid: Long): DeleteMailResult = apiCall { client.api.mailDelete(uid, mailbox) }
+    suspend fun markSeen(mailbox: String, uid: Long, seen: Boolean = true) =
+        apiCall { client.api.mailFlag(uid, FlagMailRequest(mailbox = mailbox, seen = seen)) }.also { runCatching { cache.updateFlags(mailbox, uid, seen = seen) } }
+    suspend fun flag(mailbox: String, uid: Long, flagged: Boolean) =
+        apiCall { client.api.mailFlag(uid, FlagMailRequest(mailbox = mailbox, flagged = flagged)) }.also { runCatching { cache.updateFlags(mailbox, uid, flagged = flagged) } }
+    suspend fun move(mailbox: String, uid: Long, to: String) =
+        apiCall { client.api.mailMove(uid, MoveMailRequest(mailbox = mailbox, to = to)) }.also { runCatching { cache.remove(mailbox, uid) } }
+    suspend fun trash(mailbox: String, uid: Long): DeleteMailResult =
+        apiCall { client.api.mailDelete(uid, mailbox) }.also { runCatching { cache.remove(mailbox, uid) } }
+
+    /** Plain text out, JSON (`mail-send`). */
     suspend fun send(request: SendMailRequest): SendMailResult = apiCall { client.api.mailSend(request) }
+
+    /** With attachments, `multipart/form-data` (`mail-send` once the suite's record lists `file`). */
+    suspend fun sendWithAttachments(request: SendMailRequest, files: List<UploadPart>, driveIds: List<Long> = emptyList(), progress: Progress? = null): SendMailResult =
+        apiCall { client.files.sendMailMultipart(request, files, driveIds, progress) }
 
     /** The ability record of mail-send, for what the suite's send takes (attachments appear here the day it grows them). */
     fun sendAbility(): Ability? = index()[Abilities.Ids.MAIL_SEND]
 
     /** Whether this suite's `mail-send` takes attachments (a `file` or `attachments` body part). */
-    fun sendTakesAttachments(): Boolean = sendAbility()?.let { it.takes("file") || it.takes("attachments") } == true
+    fun sendTakesAttachments(): Boolean = index().mailSendTakesFiles
+
+    // ---- the poll ----
+
+    /** Whether the suite has `mail-changes` (UpcomingAbilities); the poll reads `mail-list` otherwise. */
+    val hasChanges: Boolean get() = index().hasMailChanges
+
+    suspend fun changes(since: String?, mailboxes: List<String>): MailChanges =
+        apiCall { client.api.mailChanges(since = since, mailboxes = mailboxes.joinToString(",").takeIf { it.isNotBlank() }) }
+
+    // ---- search ----
+
+    /** Whether the suite has the one-box `search`; the list searches the folder with `q` otherwise. */
+    val hasSearch: Boolean get() = index().hasSearch
+
+    /** The suite's search, mail only: the hits that name a message (folder and UID). */
+    suspend fun searchMail(q: String): MailSearch {
+        val answer = apiCall { client.api.search(q = q, sources = listOf("mail")) }
+        val source = answer.mail ?: return MailSearch(emptyList(), 0, error = "the suite searched no mail")
+        return MailSearch(source.hits.mapNotNull { h -> h.mailTarget()?.let { (box, uid) -> MailSearchHit(box, uid, h.title ?: "(no subject)", h.snippet, h.`when`) } }, source.total, source.more, source.error, source.note)
+    }
 
     suspend fun saveAttachment(mailbox: String, uid: Long, attachment: MailAttachment, downloader: Downloader): SavedFile =
         downloader.save(attachment.name ?: "attachment-${attachment.index}", attachment.type, attachment.size) { into, progress ->
             client.files.downloadAttachment(uid, attachment.index, mailbox, into, progress)
         }
 
-    suspend fun attachmentBytes(mailbox: String, uid: Long, index: Int, into: OutputStream): DownloadInfo = client.files.downloadAttachment(uid, index, mailbox, into)
+    suspend fun attachmentBytes(mailbox: String, uid: Long, index: Int, into: OutputStream, progress: Progress? = null): DownloadInfo = apiCall { client.files.downloadAttachment(uid, index, mailbox, into, progress) }
 
     companion object {
         /** The address inside `Ann <ann@example.com>`, or the string itself. */

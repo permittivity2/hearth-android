@@ -49,3 +49,16 @@ fun formatStampLong(s: String?, zone: ZoneId = ZoneId.systemDefault()): String {
 }
 
 fun LocalDate.isToday(): Boolean = this == LocalDate.now()
+
+/** How old a cached list is, in words: "just now", "4 min ago", "2 h ago", "yesterday", "24 Dec". */
+fun describeAge(fetchedAt: Long?, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): String {
+    if (fetchedAt == null || fetchedAt <= 0) return "never"
+    val seconds = (now - fetchedAt) / 1000
+    return when {
+        seconds < 60 -> "just now"
+        seconds < 3600 -> "${seconds / 60} min ago"
+        seconds < 24 * 3600 -> "${seconds / 3600} h ago"
+        seconds < 48 * 3600 -> "yesterday"
+        else -> Instant.ofEpochMilli(fetchedAt).atZone(zone).format(DateTimeFormatter.ofPattern("d MMM"))
+    }
+}

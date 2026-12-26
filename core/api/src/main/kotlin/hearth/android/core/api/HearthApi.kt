@@ -1,5 +1,6 @@
 package hearth.android.core.api
 
+import kotlinx.serialization.json.JsonElement
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -31,6 +32,11 @@ interface HearthApi {
     @POST(Abilities.Paths.MAIL_MOVE) suspend fun mailMove(@Path("uid") uid: Long, @Body body: MoveMailRequest): MoveMailResult
     @POST(Abilities.Paths.MAIL_FLAG) suspend fun mailFlag(@Path("uid") uid: Long, @Body body: FlagMailRequest): FlagMailResult
     @DELETE(Abilities.Paths.MAIL_DELETE) suspend fun mailDelete(@Path("uid") uid: Long, @Query("mailbox") mailbox: String): DeleteMailResult
+    /** `mail-changes` (UpcomingAbilities): what changed in the folders since the cursor; used only when the index lists it. */
+    @GET(UpcomingAbilities.Paths.MAIL_CHANGES) suspend fun mailChanges(@Query("since") since: String? = null, @Query("mailboxes") mailboxes: String? = null): MailChanges
+
+    // ---- search (one box over everything; `in` narrows to a source) ----
+    @GET(Abilities.Paths.SEARCH) suspend fun search(@Query("q") q: String, @Query("in") sources: List<String>? = null, @Query("from") from: String? = null, @Query("to") to: String? = null): SearchAnswer
 
     // ---- drive (by id; the top folder has no id and is asked with none) ----
     @GET(Abilities.Paths.DRIVE_LIST) suspend fun driveList(@Query("id") id: Long? = null): DriveListing
@@ -38,6 +44,10 @@ interface HearthApi {
     @POST(Abilities.Paths.DRIVE_RENAME) suspend fun driveRename(@Body body: DriveRenameRequest): DriveRenameResult
     @DELETE(Abilities.Paths.DRIVE_DELETE) suspend fun driveDelete(@Query("id") id: Long): DriveDeleteResult
     @POST(Abilities.Paths.DRIVE_SHARE) suspend fun driveShare(@Body body: DriveShareRequest): DriveShareResult
+    // the chunked upload (UpcomingAbilities): start and finish are JSON, the parts are bytes in HearthFiles
+    @POST(UpcomingAbilities.Paths.DRIVE_UPLOADS) suspend fun driveUploadStart(@Body body: UploadStartRequest): UploadStartResult
+    @POST(UpcomingAbilities.Paths.DRIVE_UPLOAD_FINISH) suspend fun driveUploadFinish(@Path("id") uploadId: String): DriveItem
+    @DELETE(UpcomingAbilities.Paths.DRIVE_UPLOAD_CANCEL) suspend fun driveUploadCancel(@Path("id") uploadId: String): JsonElement
 
     // ---- notes ----
     @GET(Abilities.Paths.NOTES_LIST) suspend fun notesList(

@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The window's own colours before Compose draws: the skin's page ground. -->
-    <style name="Theme.Hearth" parent="android:Theme.Material.NoActionBar">
+    <!-- The window's own colours before Compose draws: the skin's page ground. An AppCompat theme because AppAuth's
+         RedirectUriReceiverActivity (the OAuth redirect) and BiometricPrompt's fragments are AppCompat's and refuse
+         any other (a Material theme here crashed the app the moment the login redirected back). -->
+    <style name="Theme.Hearth" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowBackground">#0a0a0a</item>
         <item name="android:statusBarColor">#0a0a0a</item>
         <item name="android:navigationBarColor">#0a0a0a</item>

@@ -74,7 +74,13 @@ class ShareReceiverActivity : ComponentActivity() {
             var before = 0L
             var uploaded = 0
             try {
-                for (batch in DriveRepository.batches(parts)) {
+                val (big, small) = parts.partition { repo.needsChunks(it) }
+                for (p in big) {
+                    if (!repo.hasChunkedUploads) { problem = repo.tooBig(p); before += p.size; continue }
+                    repo.uploadChunked(folderId, p) { done, _ -> progress = (before + done) to total }
+                    before += p.size; uploaded += 1
+                }
+                for (batch in DriveRepository.batches(small)) {
                     val r = repo.upload(folderId, batch) { done, _ -> progress = (before + done) to total }
                     before += batch.sumOf { if (it.size > 0) it.size else 0L }
                     uploaded += r.uploaded

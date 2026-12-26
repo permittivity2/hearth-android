@@ -62,6 +62,7 @@ dependencies {
     implementation(project(":core:api"))
     implementation(project(":core:auth"))
     implementation(project(":core:ui"))
+    implementation(project(":core:cache"))
     implementation(project(":feature:mail"))
     implementation(project(":feature:drive"))
     implementation(project(":feature:notes"))
@@ -83,6 +84,10 @@ dependencies {
     implementation(libs.appauth)
     implementation(libs.androidx.browser)
     implementation(libs.zxing.android.embedded)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.lifecycle.process)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
@@ -95,4 +100,5 @@ dependencies {
     androidTestImplementation(libs.androidx.test.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.work.testing)
 }

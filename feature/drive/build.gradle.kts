@@ -28,6 +28,7 @@ dependencies {
     implementation(project(":core:api"))
     implementation(project(":core:auth"))
     implementation(project(":core:ui"))
+    implementation(project(":core:cache"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)

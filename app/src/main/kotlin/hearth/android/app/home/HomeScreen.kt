@@ -36,7 +36,19 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import androidx.navigation.NavType
+import androidx.navigation.navArgument
 import hearth.android.app.HearthGraph
+import hearth.android.app.OpenMessage
+import hearth.android.app.io.MediaStoreDownloader
+import hearth.android.core.api.DriveItem
+import hearth.android.core.ui.QuickViewScreen
+import hearth.android.core.ui.quickViewKind
+import hearth.android.feature.drive.DriveFilePicker
+import hearth.android.feature.drive.DriveRepository
 import hearth.android.core.api.AbilityIndex
 import hearth.android.core.api.userMessage
 import hearth.android.core.auth.StoredSession
@@ -53,9 +65,11 @@ import kotlinx.coroutines.launch
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
+private const val DRIVE_PICK = "drive/pick"
+
 /** Home: the bottom bar with the tabs the suite's index allows, each a nested graph. */
 @Composable
-fun HomeScreen(graph: HearthGraph, session: StoredSession, openUri: (String, String?) -> Unit) {
+fun HomeScreen(graph: HearthGraph, session: StoredSession, openUri: (String, String?) -> Unit, open: OpenMessage? = null, onOpenTaken: () -> Unit = {}) {
     val index by graph.index.collectAsStateWithLifecycle()
     var loading by remember { mutableStateOf(index.abilities.isEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -78,13 +92,16 @@ fun HomeScreen(graph: HearthGraph, session: StoredSession, openUri: (String, Str
             EmptyState("Could not read ${session.baseDomain}'s abilities", detail = "The sign-in may have been revoked, or the suite is down.")
             Button(onClick = { scope.launch { graph.signOut() } }, modifier = Modifier.padding(24.dp)) { Text("Sign out") }
         }
-        else -> HomeTabs(graph, index, openUri)
+        else -> HomeTabs(graph, index, openUri, open, onOpenTaken)
     }
 }
 
 @Composable
-private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, String?) -> Unit) {
+private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, String?) -> Unit, open: OpenMessage?, onOpenTaken: () -> Unit) {
     val nav = rememberNavController()
+    val context = LocalContext.current
+    // a notification's message: straight to it
+    LaunchedEffect(open) { if (open != null && index.hasMail) { nav.navigate(MailRoutes.message(open.mailbox, open.uid)); onOpenTaken() } }
     val tabs = buildList {
         if (index.hasMail) add(Tab(MailRoutes.LIST, "Mail", Icons.Default.Email))
         if (index.hasDrive) add(Tab("drive", "Drive", Icons.Default.Folder))
@@ -107,8 +124,40 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
         },
     ) { padding ->
         NavHost(nav, startDestination = tabs.first().route, modifier = Modifier.padding(padding)) {
-            if (index.hasMail) mailGraph(nav, graph.mail, graph.downloader, openUri)
-            if (index.hasDrive) composable("drive") { DriveScreen(graph.drive, graph.downloader, onOpenFile = openUri) }
+            if (index.hasMail) mailGraph(nav, graph.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null,
+                onViewAttachment = { mailbox, uid, a -> nav.navigate("mail/attachment/${Uri.encode(mailbox)}/$uid/${a.index}?name=${Uri.encode(a.name ?: "")}&type=${Uri.encode(a.type ?: "")}") })
+            if (index.hasDrive) {
+                composable("drive") { DriveScreen(graph.drive, graph.downloader, onOpenFile = openUri, onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") }) }
+                composable("drive/view/{id}?name={name}&kind={kind}", arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("name") { type = NavType.StringType; defaultValue = "" }, navArgument("kind") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                    val id = entry.arguments?.getLong("id") ?: 0L
+                    val name = entry.arguments?.getString("name")?.ifBlank { "file" } ?: "file"
+                    val kind = entry.arguments?.getString("kind")?.ifBlank { null }
+                    val item = DriveItem(id = id, name = name, kind = kind)
+                    val scope = rememberCoroutineScope()
+                    QuickViewScreen(
+                        title = name, kind = quickViewKind(name, kind, DriveRepository.mimeOf(item)) ?: "image", cacheDir = context.cacheDir, cacheName = "drive-$id-${MediaStoreDownloader.safeName(name)}",
+                        fetch = { into, progress -> graph.drive.stream(id, into, progress) },
+                        onBack = { nav.popBackStack() },
+                        onSave = { scope.launch { runCatching { graph.drive.download(item, graph.downloader) } } },
+                        onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), DriveRepository.mimeOf(item)) },
+                    )
+                }
+                composable(DRIVE_PICK) {
+                    DriveFilePicker(graph.drive, graph.downloader, title = "Attach from your drive",
+                        onPick = { item -> nav.previousBackStackEntry?.savedStateHandle?.set(MailRoutes.PICKED_DRIVE_FILE, "${item.id}|${item.size ?: ""}|${item.name}"); nav.popBackStack() },
+                        onCancel = { nav.popBackStack() })
+                }
+            }
+            if (index.hasMail) composable("mail/attachment/{mailbox}/{uid}/{n}?name={name}&type={type}",
+                arguments = listOf(navArgument("mailbox") { type = NavType.StringType }, navArgument("uid") { type = NavType.LongType }, navArgument("n") { type = NavType.IntType },
+                    navArgument("name") { type = NavType.StringType; defaultValue = "" }, navArgument("type") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                val a = entry.arguments
+                val mailbox = a?.getString("mailbox") ?: "INBOX"; val uid = a?.getLong("uid") ?: 0L; val n = a?.getInt("n") ?: 1
+                val name = a?.getString("name")?.ifBlank { "attachment $n" } ?: "attachment $n"; val type = a?.getString("type")?.ifBlank { null }
+                QuickViewScreen(title = name, kind = quickViewKind(name, null, type) ?: "image", cacheDir = context.cacheDir, cacheName = "mail-${MediaStoreDownloader.safeName(mailbox)}-$uid-$n-${MediaStoreDownloader.safeName(name)}",
+                    fetch = { into, progress -> graph.mail.attachmentBytes(mailbox, uid, n, into, progress) }, onBack = { nav.popBackStack() },
+                    onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), type) })
+            }
             if (index.hasNotes) notesGraph(nav, graph.notes)
             if (index.hasChat) composable("chat") { ChatScreen(graph.chat) }
             composable("settings") { SettingsScreen(graph, onAbout = { nav.navigate("about") }) }

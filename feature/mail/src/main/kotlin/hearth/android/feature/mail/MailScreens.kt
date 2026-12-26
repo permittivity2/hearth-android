@@ -23,6 +23,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.ReplyAll
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.Outbox
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -37,7 +42,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,14 +75,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import hearth.android.core.api.Downloader
 import hearth.android.core.api.MailHeader
+import hearth.android.core.api.MailSearchHit
 import hearth.android.core.api.MailMessage
 import hearth.android.core.api.Mailbox
+import hearth.android.core.ui.CacheAgeLine
 import hearth.android.core.ui.ConfirmDialog
 import hearth.android.core.ui.EmptyState
 import hearth.android.core.ui.ErrorBanner
@@ -87,7 +104,7 @@ import hearth.android.core.ui.formatStampLong
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) -> Unit, onCompose: () -> Unit, modifier: Modifier = Modifier) {
+fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) -> Unit, onCompose: () -> Unit, onOutbox: () -> Unit = {}, modifier: Modifier = Modifier) {
     val vm: MailListViewModel = viewModel(factory = viewModelFactory { initializer { MailListViewModel(repo) } })
     val state by vm.state.collectAsStateWithLifecycle()
     var showFolders by rememberSaveable { mutableStateOf(false) }
@@ -108,7 +125,7 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
             TopAppBar(
                 title = {
                     if (searching) {
-                        OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, placeholder = { Text("Search ${state.mailbox}") },
+                        OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, placeholder = { Text(if (repo.hasSearch) "Search all mail" else "Search ${state.mailbox}") },
                             modifier = Modifier.fillMaxWidth(), trailingIcon = { IconButton(onClick = { query = ""; searching = false; vm.search("") }) { Icon(Icons.Default.Close, "Stop searching") } },
                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { vm.search(query) }),
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search))
@@ -121,6 +138,7 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
                 },
                 actions = {
                     if (!searching) IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, "Search") }
+                    if (state.outboxPending > 0) IconButton(onClick = onOutbox, modifier = Modifier.testTag("outbox")) { Box { Icon(Icons.Default.Outbox, "Outbox"); Badge(Modifier.align(Alignment.TopEnd)) { Text(state.outboxPending.toString()) } } }
                     IconButton(onClick = { showFolders = true }) { Icon(Icons.Default.Folder, "Folders") }
                     IconButton(onClick = { vm.refresh() }) { Icon(Icons.Default.Refresh, "Refresh") }
                 },
@@ -130,17 +148,24 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            state.error?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
-            when {
-                state.loading && state.items.isEmpty() -> LoadingBox(label = "Opening ${state.mailbox}")
-                state.items.isEmpty() && state.error == null -> EmptyState(if (state.query.isBlank()) "Nothing in ${state.mailbox}" else "No message matches", icon = Icons.Default.MailOutline)
-                else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    items(state.items, key = { it.uid }) { h ->
-                        MailRow(h, onClick = { onOpen(state.mailbox, h.uid) }, onStar = { vm.toggleFlag(h) })
+            if (!state.searching) CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing || (state.loading && state.fetchedAt != null), failed = state.error?.takeIf { state.fromCache || state.items.isNotEmpty() })
+            state.error?.takeIf { state.items.isEmpty() || state.searching }?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
+            val hits = state.hits
+            PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = { vm.refresh() }, modifier = Modifier.fillMaxSize()) {
+                when {
+                    hits != null -> SearchHits(hits, state.hitsTotal, state.hitsNote, onOpen)
+                    state.loading && state.items.isEmpty() -> LoadingBox(label = "Opening ${state.mailbox}")
+                    state.items.isEmpty() && state.error == null -> EmptyState(if (state.query.isBlank()) "Nothing in ${state.mailbox}" else "No message matches", icon = Icons.Default.MailOutline)
+                    state.items.isEmpty() -> EmptyState("Nothing here yet", detail = "Nothing is on this phone for ${state.mailbox} and the suite did not answer.", icon = Icons.Default.CloudQueue)
+                    else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                        items(state.items, key = { it.uid }) { h ->
+                            MailRow(h, onClick = { onOpen(state.mailbox, h.uid) }, onStar = { vm.toggleFlag(h) })
+                        }
+                        if (state.loadingMore) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) } }
+                        else if (state.next != null) item { TextButton(onClick = { vm.loadMore() }, modifier = Modifier.fillMaxWidth()) { Text("Older messages") } }
+                        else if (state.fromCache) item { Text("The newest ${state.items.size} kept on this phone; older ones once the suite answers.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+                        else if (state.items.isNotEmpty()) item { Text("${state.total} in ${state.mailbox}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                     }
-                    if (state.loadingMore) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) } }
-                    else if (state.next != null) item { TextButton(onClick = { vm.loadMore() }, modifier = Modifier.fillMaxWidth()) { Text("Older messages") } }
-                    else if (state.items.isNotEmpty()) item { Text("${state.total} in ${state.mailbox}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                 }
             }
         }
@@ -148,8 +173,31 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
 
     if (showFolders) {
         ModalBottomSheet(onDismissRequest = { showFolders = false }) {
-            FolderList(state.mailboxes, state.mailbox) { showFolders = false; vm.openMailbox(it) }
+            FolderList(state.mailboxes, state.mailbox, outboxPending = state.outboxPending, onOutbox = { showFolders = false; onOutbox() }) { showFolders = false; vm.openMailbox(it) }
         }
+    }
+}
+
+/** The one-box search's mail hits: title, who, when; each opens its message. */
+@Composable
+private fun SearchHits(hits: List<MailSearchHit>, total: Long, note: String?, onOpen: (String, Long) -> Unit) {
+    if (hits.isEmpty()) { EmptyState("No message matches", detail = note, icon = Icons.Default.Search); return }
+    LazyColumn(Modifier.fillMaxSize().testTag("search-hits")) {
+        item { Text(if (total > hits.size) "$total found, the newest ${hits.size} shown" else "${hits.size} found", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
+        items(hits, key = { "${it.mailbox}/${it.uid}" }) { h ->
+            Column(Modifier.fillMaxWidth().clickable { onOpen(h.mailbox, h.uid) }) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(h.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(h.snippet?.takeIf { it.isNotBlank() }, h.mailbox).joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(h.`when`?.let { formatStamp(it) } ?: "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+        note?.let { item { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp)) } }
     }
 }
 
@@ -158,9 +206,15 @@ private suspend fun snapshotLastVisible(listState: androidx.compose.foundation.l
 }
 
 @Composable
-fun FolderList(mailboxes: List<Mailbox>, current: String, onPick: (String) -> Unit) {
+fun FolderList(mailboxes: List<Mailbox>, current: String, outboxPending: Int = 0, onOutbox: (() -> Unit)? = null, onPick: (String) -> Unit) {
     Column(Modifier.padding(bottom = 24.dp)) {
         Text("Folders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        if (onOutbox != null) Row(Modifier.fillMaxWidth().clickable { onOutbox() }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Outbox, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(14.dp))
+            Text("Outbox", modifier = Modifier.weight(1f))
+            Text(if (outboxPending > 0) "$outboxPending waiting" else "on this phone", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (mailboxes.isEmpty()) Text("No folders yet", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         mailboxes.forEach { box ->
             Row(Modifier.fillMaxWidth().clickable { onPick(box.name) }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -210,6 +264,7 @@ fun MessageScreen(
     onBack: () -> Unit,
     onReply: (ComposeSeed) -> Unit,
     onOpenFile: (uriString: String, mime: String?) -> Unit,
+    onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null,
 ) {
     val vm: MessageViewModel = viewModel(key = "$mailbox/$uid", factory = viewModelFactory { initializer { MessageViewModel(repo, mailbox, uid, downloader) } })
     val state by vm.state.collectAsStateWithLifecycle()
@@ -258,7 +313,7 @@ fun MessageScreen(
             when {
                 state.loading && m == null -> LoadingBox(label = "Reading")
                 m == null -> {}
-                else -> MessageBody(m, saving = state.saving, onSave = { att -> vm.save(att) { f -> onOpenFile(f.uri, f.mimeType) } })
+                else -> MessageBody(m, saving = state.saving, onSave = { att -> vm.save(att) { f -> onOpenFile(f.uri, f.mimeType) } }, onView = onView)
             }
         }
     }
@@ -270,7 +325,7 @@ fun MessageScreen(
 }
 
 @Composable
-private fun MessageBody(m: MailMessage, saving: Set<Int>, onSave: (hearth.android.core.api.MailAttachment) -> Unit) {
+private fun MessageBody(m: MailMessage, saving: Set<Int>, onSave: (hearth.android.core.api.MailAttachment) -> Unit, onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(m.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(12.dp))
@@ -282,14 +337,16 @@ private fun MessageBody(m: MailMessage, saving: Set<Int>, onSave: (hearth.androi
             Spacer(Modifier.height(12.dp))
             Text("Attachments", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             m.attachments.forEach { a ->
-                Row(Modifier.fillMaxWidth().clickable(enabled = a.index !in saving) { onSave(a) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val viewable = onView != null && hearth.android.core.ui.quickViewKind(a.name ?: "", null, a.type) != null
+                Row(Modifier.fillMaxWidth().clickable(enabled = a.index !in saving) { if (viewable) onView!!(a) else onSave(a) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(a.name ?: "attachment ${a.index}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(a.type, formatBytes(a.size).takeIf { it.isNotEmpty() }).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (a.index in saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Download, "Save", tint = MaterialTheme.colorScheme.primary)
+                    if (a.index in saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else IconButton(onClick = { onSave(a) }) { Icon(Icons.Default.Download, "Save", tint = MaterialTheme.colorScheme.primary) }
                 }
             }
         }
@@ -315,9 +372,28 @@ private fun HeaderLine(key: String, value: String?) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ComposeScreen(repo: MailRepository, seed: ComposeSeed, onDone: () -> Unit, onBack: () -> Unit) {
-    val vm: ComposeViewModel = viewModel(factory = viewModelFactory { initializer { ComposeViewModel(repo) } })
+fun ComposeScreen(
+    repo: MailRepository,
+    seed: ComposeSeed,
+    onDone: () -> Unit,
+    onBack: () -> Unit,
+    enqueueSend: () -> Unit = {},
+    /** Opens the drive picker; its answer comes back through [pickedDriveFile]. Null: no drive to pick from. */
+    onPickDriveFile: (() -> Unit)? = null,
+    pickedDriveFile: DriveAttachment? = null,
+    onPickedTaken: () -> Unit = {},
+) {
+    val vm: ComposeViewModel = viewModel(factory = viewModelFactory { initializer { ComposeViewModel(repo, enqueueSend) } })
     val state by vm.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var attachMenu by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        vm.addAttachments(uris.map { uri ->
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            describeAttachment(context.contentResolver, uri)
+        })
+    }
+    LaunchedEffect(pickedDriveFile) { pickedDriveFile?.let { vm.addDriveFile(it); onPickedTaken() } }
     var to by rememberSaveable { mutableStateOf(seed.to) }
     var cc by rememberSaveable { mutableStateOf(seed.cc) }
     var bcc by rememberSaveable { mutableStateOf("") }
@@ -327,7 +403,7 @@ fun ComposeScreen(repo: MailRepository, seed: ComposeSeed, onDone: () -> Unit, o
     var confirmDiscard by remember { mutableStateOf(false) }
     val dirty = to.isNotBlank() || subject.isNotBlank() || text.isNotBlank()
 
-    LaunchedEffect(state.sent) { if (state.sent) onDone() }
+    LaunchedEffect(state.queuedId) { if (state.queuedId != null) onDone() }
 
     Scaffold(
         topBar = {
@@ -335,9 +411,15 @@ fun ComposeScreen(repo: MailRepository, seed: ComposeSeed, onDone: () -> Unit, o
                 title = { Text(if (seed.inReplyTo != null) "Reply" else "New message") },
                 navigationIcon = { IconButton(onClick = { if (dirty) confirmDiscard = true else onBack() }) { Icon(Icons.Default.Close, "Discard") } },
                 actions = {
-                    if (vm.takesAttachments) IconButton(onClick = { }) { Icon(Icons.Default.AttachFile, "Attach") }
-                    if (state.sending) CircularProgressIndicator(Modifier.size(24.dp).padding(end = 8.dp), strokeWidth = 2.dp)
-                    else IconButton(onClick = { vm.send(to, cc, bcc, subject, text, seed.inReplyTo) }, enabled = to.isNotBlank()) { Icon(Icons.Default.Send, "Send") }
+                    if (vm.takesAttachments) Box {
+                        IconButton(onClick = { if (onPickDriveFile != null) attachMenu = true else picker.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("attach")) { Icon(Icons.Default.AttachFile, "Attach") }
+                        DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
+                            DropdownMenuItem(text = { Text("A file on this phone") }, onClick = { attachMenu = false; picker.launch(arrayOf("*/*")) })
+                            DropdownMenuItem(text = { Text("A file from your drive") }, onClick = { attachMenu = false; onPickDriveFile?.invoke() })
+                        }
+                    }
+                    if (state.queuing) CircularProgressIndicator(Modifier.size(24.dp).padding(end = 8.dp), strokeWidth = 2.dp)
+                    else IconButton(onClick = { vm.send(to, cc, bcc, subject, text, seed.inReplyTo) }, enabled = to.isNotBlank(), modifier = Modifier.testTag("send")) { Icon(Icons.Default.Send, "Send") }
                 },
             )
         },
@@ -353,10 +435,93 @@ fun ComposeScreen(repo: MailRepository, seed: ComposeSeed, onDone: () -> Unit, o
                 }
                 OutlinedTextField(value = subject, onValueChange = { subject = it }, label = { Text("Subject") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth().height(320.dp))
+                if (state.attachments.isNotEmpty() || state.driveFiles.isNotEmpty()) {
+                    Text("Attachments", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                    state.attachments.forEach { a ->
+                        AssistChip(onClick = { vm.removeAttachment(a.uri) }, label = { Text(listOfNotNull(a.name, formatBytes(a.size).takeIf { it.isNotEmpty() }).joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = { Icon(Icons.Default.AttachFile, null, Modifier.size(16.dp)) }, trailingIcon = { Icon(Icons.Default.Close, "Remove", Modifier.size(16.dp)) })
+                    }
+                    state.driveFiles.forEach { d ->
+                        AssistChip(onClick = { vm.removeDriveFile(d.id) }, label = { Text(listOfNotNull(d.name, formatBytes(d.size).takeIf { it.isNotEmpty() }, "drive").joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = { Icon(Icons.Default.Folder, null, Modifier.size(16.dp)) }, trailingIcon = { Icon(Icons.Default.Close, "Remove", Modifier.size(16.dp)) })
+                    }
+                }
                 if (!vm.takesAttachments) Text("This suite's API sends plain text; attachments arrive with a later hearthd.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                Text("Send puts the message in the outbox; it goes at once with a connection and waits for one without.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                 Spacer(Modifier.height(32.dp))
             }
         }
     }
     if (confirmDiscard) ConfirmDialog("Discard this message?", "Nothing is kept: the API has no drafts yet.", "Discard", onConfirm = { confirmDiscard = false; onBack() }, onDismiss = { confirmDiscard = false }, destructive = true)
+}
+
+/** A picked document as the outbox keeps it: its display name, type and size from the resolver. */
+fun describeAttachment(resolver: android.content.ContentResolver, uri: Uri): OutboxAttachment {
+    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    var size = -1L
+    runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { i -> c.getString(i)?.let { name = it } }
+                c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 }?.let { i -> if (!c.isNull(i)) size = c.getLong(i) }
+            }
+        }
+    }
+    return OutboxAttachment(uri = uri.toString(), name = name, type = resolver.getType(uri), size = size)
+}
+
+// ---- the outbox ------------------------------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OutboxScreen(repo: MailRepository, onBack: () -> Unit, enqueueSend: () -> Unit) {
+    val vm: OutboxViewModel = viewModel(factory = viewModelFactory { initializer { OutboxViewModel(repo, enqueueSend) } })
+    val state by vm.state.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    var discarding by remember { mutableStateOf<OutboxItem?>(null) }
+    LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text("Outbox") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                actions = { if (state.items.any { it.isFailed }) TextButton(onClick = { vm.retryAll() }) { Text("Retry all") } })
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            if (state.items.isEmpty()) EmptyState("The outbox is empty", detail = "Messages you send wait here until they have gone; a failed one stays with the server's words.", icon = Icons.Default.Outbox)
+            else LazyColumn(Modifier.fillMaxSize().testTag("outbox-list")) {
+                items(state.items, key = { it.id }) { item -> OutboxRow(item, onRetry = { vm.retry(item) }, onDiscard = { discarding = item }) }
+            }
+        }
+    }
+    discarding?.let { item -> ConfirmDialog("Discard this message?", "It was never sent; nothing of it is kept.", "Discard", onConfirm = { discarding = null; vm.discard(item) }, onDismiss = { discarding = null }, destructive = true) }
+}
+
+@Composable
+private fun OutboxRow(item: OutboxItem, onRetry: () -> Unit, onDiscard: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                when { item.isSent -> Icons.Default.Check; item.isFailed -> Icons.Default.ErrorOutline; else -> Icons.Default.CloudQueue },
+                contentDescription = item.state,
+                tint = when { item.isSent -> hearth.android.core.ui.Skin.Success; item.isFailed -> MaterialTheme.colorScheme.error; else -> MaterialTheme.colorScheme.onSurfaceVariant },
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(item.subject.ifBlank { "(no subject)" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("To ${item.to.joinToString(", ")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val line = when {
+                    item.isSent -> "Sent" + (item.savedTo?.let { ", a copy in $it" } ?: "") + " · ${formatStamp(item.lastTriedAt?.let { java.time.Instant.ofEpochMilli(it).toString() })}"
+                    item.isFailed -> item.error ?: "failed"
+                    item.state == "sending" -> "Sending"
+                    item.error != null -> "Waiting for a connection (${item.error})"
+                    else -> "Waiting to send" + (if (item.attachments.isNotEmpty() || item.driveIds.isNotEmpty()) ", ${item.attachments.size + item.driveIds.size} attachment(s)" else "")
+                }
+                Text(line, style = MaterialTheme.typography.labelSmall, color = if (item.isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3)
+            }
+            if (item.isFailed) IconButton(onClick = onRetry) { Icon(Icons.Default.Replay, "Retry") }
+            if (!item.isSent) IconButton(onClick = onDiscard) { Icon(Icons.Default.Delete, "Discard", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
 }

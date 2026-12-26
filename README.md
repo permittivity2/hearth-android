@@ -1,8 +1,11 @@
 # Hearth for Android
 
 Mail, drive and notes of a [Hearth](https://github.com/permittivity2/hearth) suite on a phone, through the suite's
-API: one sign-in on the suite's own login page, then your mail (folders, read, reply, forward, move, flag), your
-drive (browse, download, upload, share links, the system share sheet) and your notes (search, read, edit, write),
+API: one sign-in on the suite's own login page, then your mail (folders, read, reply, forward, move, flag, search
+across folders, an outbox that sends when the network is back, attachments where the suite takes them), your
+drive (browse, download, upload -- big files in parts where the suite takes them -- share links, the system share
+sheet, images and PDFs opened in the app) and your notes (search, read, edit, write), each list kept on the phone
+so it opens at once; a check for new mail in the background with one notification per message; a biometric lock;
 and a place kept for chat the day a suite grows it. Native Kotlin, Jetpack Compose, Material 3, in the suite's
 dark skin. AGPL-3.0, like hearthd.
 
@@ -23,7 +26,11 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   scanned in the app. Typing the base domain by hand works too. See `docs/connect-link.md`.
 - **The ability index** `GET /api/v1` is fetched at sign-in: the tabs follow what the suite lists (the Chat tab
   appears when a `chat` family does). Every error on screen is the API's own sentence.
-- **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires eight classes. No analytics, no
+- **On the phone**: Room keeps each list's last answer (the newest headers per folder, the notes, the drive's
+  listings), the outbox and the background check's bookmarks; WorkManager sends the outbox and checks for new mail
+  every 15 minutes (`mail-changes` when the suite has it, else `mail-list` by UID); `BiometricPrompt` locks the app
+  after five minutes away. `docs/offline-and-background.md`.
+- **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).
 
 More in `docs/architecture.md`.
@@ -69,11 +76,12 @@ Regenerate when the server grows: `tools/abilities_to_kotlin.py abilities.json -
 app/            the shell: onboarding, the connect link, home with the tabs, settings, the share receiver, downloads
 core/api        OkHttp + Retrofit + kotlinx.serialization: the client, the models, the ability index, bytes in and out
 core/auth       discovery, RFC 7591 registration, the token endpoint, the Keystore-backed store, the session, AppAuth
-core/ui         the skin as a Material 3 theme, common components, formatters
-feature/mail    folders, pages of headers, a message with attachments, compose/reply/forward, move, flag, trash
-feature/drive   folders by id with crumbs, download, upload, new folder, rename, trash, share link, the folder picker
+core/cache      Room: the lists' copies, the outbox, the poll's bookmarks
+core/ui         the skin as a Material 3 theme, common components, formatters, the quick view, the cache-age line
+feature/mail    folders, pages of headers (cached), a message with attachments, compose/reply/forward into the outbox, move, flag, trash, search, the poller
+feature/drive   folders by id with crumbs (cached), download, upload (chunked over 64 MB), new folder, rename, trash, share link, the folder and file pickers
 feature/notes   list with search, read (Markdown), edit with the revision, new
 feature/chat    the stub behind the index's chat family
 tools/          abilities_to_kotlin.py
-docs/           architecture, the connect link, forking
+docs/           architecture, the connect link, forking, offline and background
 ```

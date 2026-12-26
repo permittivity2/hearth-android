@@ -6,10 +6,11 @@ import hearth.android.core.api.Downloader
 import hearth.android.core.api.MailAttachment
 import hearth.android.core.api.MailHeader
 import hearth.android.core.api.MailMessage
+import hearth.android.core.api.MailSearchHit
 import hearth.android.core.api.Mailbox
 import hearth.android.core.api.SavedFile
-import hearth.android.core.api.SendMailRequest
 import hearth.android.core.api.userMessage
+import hearth.android.core.cache.OutboxEntity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,13 +25,26 @@ data class MailListState(
     val total: Long = 0,
     val next: Long? = null,
     val query: String = "",
+    /** The one-box search's hits when the suite has `search` and a query is set; the list shows these instead. */
+    val hits: List<MailSearchHit>? = null,
+    val hitsTotal: Long = 0,
+    val hitsNote: String? = null,
+    /** Nothing shown yet and the suite being asked. */
     val loading: Boolean = false,
+    /** The suite being asked while the cache (or the last answer) shows. */
+    val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
+    /** When what shows was fetched (epoch millis); null before the first answer. */
+    val fetchedAt: Long? = null,
+    /** True while the rows are the phone's copy and no answer has come since the screen opened. */
+    val fromCache: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
+    val outboxPending: Int = 0,
 ) {
-    val canLoadMore: Boolean get() = next != null && !loadingMore && !loading
+    val canLoadMore: Boolean get() = next != null && !loadingMore && !loading && hits == null
     val current: Mailbox? get() = mailboxes.firstOrNull { it.name == mailbox }
+    val searching: Boolean get() = query.isNotBlank()
 }
 
 class MailListViewModel(private val repo: MailRepository, initialMailbox: String = "INBOX") : ViewModel() {
@@ -38,48 +52,75 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
     val state: StateFlow<MailListState> = _state.asStateFlow()
     private var loadJob: Job? = null
 
-    init { refresh() }
+    init {
+        viewModelScope.launch { repo.cache.outboxWatch().collect { rows -> _state.update { it.copy(outboxPending = rows.count { r -> !r.isSent }) } } }
+        openFromCacheThenRefresh()
+    }
+
+    /** The cache first, at once; then the suite. */
+    private fun openFromCacheThenRefresh() {
+        viewModelScope.launch {
+            val boxes = repo.cachedMailboxes()
+            val page = repo.cachedHeaders(_state.value.mailbox)
+            if (boxes != null || page != null) _state.update {
+                it.copy(mailboxes = boxes?.items ?: it.mailboxes, items = page?.items ?: it.items, total = (page?.items?.size ?: 0).toLong(), fetchedAt = page?.fetchedAt ?: boxes?.fetchedAt, fromCache = page != null)
+            }
+            refresh()
+        }
+    }
 
     fun refresh() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
+            val s0 = _state.value
+            if (s0.searching && repo.hasSearch) { runSearch(s0.query); return@launch }
+            _state.update { it.copy(loading = it.items.isEmpty(), refreshing = it.items.isNotEmpty(), error = null, hits = null) }
             val boxes = runCatching { repo.mailboxes() }
             val page = runCatching { repo.page(_state.value.mailbox, q = _state.value.query) }
             _state.update {
+                val ok = page.isSuccess
                 it.copy(
-                    loading = false,
+                    loading = false, refreshing = false,
                     mailboxes = boxes.getOrDefault(it.mailboxes),
-                    items = page.getOrNull()?.items ?: emptyList(),
-                    total = page.getOrNull()?.total ?: 0,
-                    next = page.getOrNull()?.next,
+                    items = page.getOrNull()?.items ?: it.items,
+                    total = page.getOrNull()?.total ?: it.total,
+                    next = page.getOrNull()?.next ?: it.next.takeIf { _ -> !ok },
+                    fetchedAt = if (ok) System.currentTimeMillis() else it.fetchedAt,
+                    fromCache = if (ok) false else it.fromCache,
                     error = (page.exceptionOrNull() ?: boxes.exceptionOrNull())?.userMessage(),
                 )
             }
         }
     }
 
+    private suspend fun runSearch(q: String) {
+        _state.update { it.copy(loading = it.hits == null, refreshing = it.hits != null, error = null) }
+        runCatching { repo.searchMail(q) }
+            .onSuccess { r -> _state.update { it.copy(loading = false, refreshing = false, hits = r.hits, hitsTotal = r.total, hitsNote = listOfNotNull(r.error, r.note).joinToString(". ").ifBlank { null }, next = null, fetchedAt = System.currentTimeMillis(), fromCache = false) } }
+            .onFailure { e -> _state.update { it.copy(loading = false, refreshing = false, error = e.userMessage()) } }
+    }
+
     fun loadMore() {
         val s = _state.value
         val before = s.next ?: return
-        if (s.loadingMore) return
+        if (s.loadingMore || s.hits != null) return
         viewModelScope.launch {
             _state.update { it.copy(loadingMore = true) }
             runCatching { repo.page(s.mailbox, before = before, q = s.query) }
-                .onSuccess { page -> _state.update { it.copy(loadingMore = false, items = it.items + page.items, next = page.next) } }
+                .onSuccess { page -> _state.update { it.copy(loadingMore = false, items = it.items + page.items.filter { p -> it.items.none { h -> h.uid == p.uid } }, next = page.next) } }
                 .onFailure { e -> _state.update { it.copy(loadingMore = false, error = e.userMessage()) } }
         }
     }
 
     fun openMailbox(name: String) {
         if (name == _state.value.mailbox) return
-        _state.update { it.copy(mailbox = name, items = emptyList(), next = null, query = "") }
-        refresh()
+        _state.update { it.copy(mailbox = name, items = emptyList(), next = null, query = "", hits = null, fetchedAt = null, fromCache = false, error = null) }
+        openFromCacheThenRefresh()
     }
 
     fun search(q: String) {
-        _state.update { it.copy(query = q) }
-        refresh()
+        _state.update { it.copy(query = q, hits = if (q.isBlank()) null else it.hits) }
+        if (q.isBlank()) openFromCacheThenRefresh() else refresh()
     }
 
     /** The list's own view of a change made on the message screen. */
@@ -134,7 +175,8 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
                     if (!m.flags.seen) runCatching { repo.markSeen(mailbox, uid) }.onSuccess { _state.update { s -> s.copy(message = s.message?.copy(flags = s.message.flags.copy(seen = true))) } }
                 }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
-            runCatching { repo.mailboxes() }.onSuccess { boxes -> _state.update { it.copy(mailboxes = boxes) } }
+            val boxes = repo.cachedMailboxes()?.items?.takeIf { it.isNotEmpty() } ?: runCatching { repo.mailboxes() }.getOrNull()
+            boxes?.let { b -> _state.update { it.copy(mailboxes = b) } }
         }
     }
 
@@ -193,21 +235,78 @@ data class ComposeSeed(val to: String = "", val cc: String = "", val subject: St
     }
 }
 
-data class ComposeState(val sending: Boolean = false, val error: String? = null, val sent: Boolean = false)
+/** A drive file attached to a message being written. */
+data class DriveAttachment(val id: Long, val name: String, val size: Long? = null)
 
-class ComposeViewModel(private val repo: MailRepository) : ViewModel() {
+data class ComposeState(
+    val queuing: Boolean = false,
+    val error: String? = null,
+    /** The outbox row's id once the message is queued; the screen closes on it. */
+    val queuedId: Long? = null,
+    val attachments: List<OutboxAttachment> = emptyList(),
+    val driveFiles: List<DriveAttachment> = emptyList(),
+) {
+    val attachmentBytes: Long get() = attachments.sumOf { if (it.size > 0) it.size else 0L }
+}
+
+/**
+ * Writing a message: Send puts it in the outbox (Room) and asks for a send run; the row is sent at once when the
+ * network is there and waits otherwise. The screen never blocks on the server.
+ */
+class ComposeViewModel(private val repo: MailRepository, private val onQueued: () -> Unit) : ViewModel() {
     private val _state = MutableStateFlow(ComposeState())
     val state: StateFlow<ComposeState> = _state.asStateFlow()
     val takesAttachments: Boolean get() = repo.sendTakesAttachments()
 
+    fun addAttachments(files: List<OutboxAttachment>) {
+        _state.update { s -> s.copy(attachments = s.attachments + files.filter { f -> s.attachments.none { it.uri == f.uri } }) }
+        val total = _state.value.attachmentBytes
+        if (total > ATTACHMENT_LIMIT) _state.update { it.copy(error = "The attachments add up to ${total / (1024 * 1024)} MB; the suite takes $ATTACHMENT_LIMIT_MB MB in one message.") }
+    }
+    fun removeAttachment(uri: String) { _state.update { s -> s.copy(attachments = s.attachments.filterNot { it.uri == uri }, error = null) } }
+    fun addDriveFile(file: DriveAttachment) { _state.update { s -> s.copy(driveFiles = if (s.driveFiles.any { it.id == file.id }) s.driveFiles else s.driveFiles + file) } }
+    fun removeDriveFile(id: Long) { _state.update { s -> s.copy(driveFiles = s.driveFiles.filterNot { it.id == id }) } }
+
     fun send(to: String, cc: String, bcc: String, subject: String, text: String, inReplyTo: String?) {
         val recipients = MailRepository.splitAddresses(to)
         if (recipients.isEmpty()) { _state.update { it.copy(error = "Give at least one recipient.") }; return }
+        val s = _state.value
+        if (s.attachmentBytes > ATTACHMENT_LIMIT) { _state.update { it.copy(error = "The attachments are over $ATTACHMENT_LIMIT_MB MB; remove one.") }; return }
         viewModelScope.launch {
-            _state.update { it.copy(sending = true, error = null) }
-            runCatching { repo.send(SendMailRequest(to = recipients, cc = MailRepository.splitAddresses(cc), bcc = MailRepository.splitAddresses(bcc), subject = subject, text = text, inReplyTo = inReplyTo)) }
-                .onSuccess { _state.update { it.copy(sending = false, sent = true) } }
-                .onFailure { e -> _state.update { it.copy(sending = false, error = e.userMessage()) } }
+            _state.update { it.copy(queuing = true, error = null) }
+            runCatching {
+                repo.cache.outboxAdd(OutboxItem(to = recipients, cc = MailRepository.splitAddresses(cc), bcc = MailRepository.splitAddresses(bcc), subject = subject, text = text, inReplyTo = inReplyTo,
+                    attachments = s.attachments, driveIds = s.driveFiles.map { it.id }))
+            }
+                .onSuccess { id -> onQueued(); _state.update { it.copy(queuing = false, queuedId = id) } }
+                .onFailure { e -> _state.update { it.copy(queuing = false, error = e.userMessage()) } }
         }
     }
+
+    companion object {
+        const val ATTACHMENT_LIMIT_MB = 25L
+        const val ATTACHMENT_LIMIT = ATTACHMENT_LIMIT_MB * 1024 * 1024
+    }
+}
+
+data class OutboxState(val items: List<OutboxItem> = emptyList(), val notice: String? = null)
+
+/** The outbox: what waits, what failed and why, what went (until it is forgotten a day later). */
+class OutboxViewModel(private val repo: MailRepository, private val onRetry: () -> Unit) : ViewModel() {
+    private val _state = MutableStateFlow(OutboxState())
+    val state: StateFlow<OutboxState> = _state.asStateFlow()
+
+    init {
+        viewModelScope.launch { runCatching { repo.cache.outboxForgetSentBefore(System.currentTimeMillis() - 24 * 3600 * 1000) } }
+        viewModelScope.launch { repo.cache.outboxWatch().collect { rows -> _state.update { it.copy(items = rows) } } }
+    }
+
+    fun retry(item: OutboxItem) {
+        viewModelScope.launch { repo.cache.outboxSetState(item.id, OutboxEntity.QUEUED, null); onRetry() }
+    }
+    fun retryAll() {
+        viewModelScope.launch { _state.value.items.filter { it.isFailed }.forEach { repo.cache.outboxSetState(it.id, OutboxEntity.QUEUED, null) }; onRetry() }
+    }
+    fun discard(item: OutboxItem) { viewModelScope.launch { repo.cache.outboxRemove(item.id); _state.update { it.copy(notice = "Discarded") } } }
+    fun clearNotice() { _state.update { it.copy(notice = null) } }
 }

@@ -70,7 +70,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import hearth.android.core.api.DriveItem
 import hearth.android.core.api.Downloader
+import hearth.android.core.ui.CacheAgeLine
 import hearth.android.core.ui.ConfirmDialog
+import hearth.android.core.ui.quickViewKind
 import hearth.android.core.ui.EmptyState
 import hearth.android.core.ui.ErrorBanner
 import hearth.android.core.ui.LoadingBox
@@ -89,7 +91,7 @@ fun iconFor(item: DriveItem): ImageVector = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriString: String, mime: String?) -> Unit, modifier: Modifier = Modifier) {
+fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriString: String, mime: String?) -> Unit, onQuickView: ((DriveItem) -> Unit)? = null, modifier: Modifier = Modifier) {
     val vm: DriveViewModel = viewModel(factory = viewModelFactory { initializer { DriveViewModel(repo, downloader) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -132,14 +134,22 @@ fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriS
                     LinearProgressIndicator(progress = { u.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
                 }
             }
-            state.error?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
+            CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing, failed = state.error?.takeIf { state.items.isNotEmpty() })
+            state.error?.takeIf { state.items.isEmpty() }?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
             when {
                 state.loading && state.items.isEmpty() -> LoadingBox(label = "Listing ${state.folderName}")
                 state.items.isEmpty() && state.error == null -> EmptyState("This folder is empty", detail = "Upload a file or make a folder with the + button.", icon = Icons.Default.Folder)
+                state.items.isEmpty() -> EmptyState("Nothing here yet", detail = "Nothing of ${state.folderName} is on this phone and the suite did not answer.", icon = Icons.Default.Folder)
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     items(state.items, key = { it.id }) { item ->
                         DriveRow(item, busy = item.id in state.busy,
-                            onClick = { if (item.isDir) vm.open(item) else vm.download(item) { f -> onOpenFile(f.uri, f.mimeType) } },
+                            onClick = {
+                                when {
+                                    item.isDir -> vm.open(item)
+                                    onQuickView != null && quickViewKind(item.name, item.kind, DriveRepository.mimeOf(item)) != null -> onQuickView(item)
+                                    else -> vm.download(item) { f -> onOpenFile(f.uri, f.mimeType) }
+                                }
+                            },
                             onDownload = { vm.download(item) { f -> onOpenFile(f.uri, f.mimeType) } },
                             onShare = { vm.shareLink(item) { url -> clipboard.setText(AnnotatedString(url)) } },
                             onRename = { renaming = item },
@@ -228,6 +238,44 @@ fun DriveFolderPicker(repo: DriveRepository, downloader: Downloader, title: Stri
                     items(folders, key = { it.id }) { f ->
                         Row(Modifier.fillMaxWidth().clickable { vm.open(f) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(14.dp)); Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+/** A picker of one file of the drive (a mail attachment from the drive): folders open, a file is picked. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DriveFilePicker(repo: DriveRepository, downloader: Downloader, title: String, onPick: (DriveItem) -> Unit, onCancel: () -> Unit) {
+    val vm: DriveViewModel = viewModel(key = "drive-file-picker", factory = viewModelFactory { initializer { DriveViewModel(repo, downloader) } })
+    val state by vm.state.collectAsStateWithLifecycle()
+    BackHandler(enabled = state.crumbs.size > 1) { vm.up() }
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = { IconButton(onClick = { if (!vm.up()) onCancel() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
+        },
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            Crumbs(state.crumbs, onJump = { vm.jumpTo(it) })
+            state.error?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
+            when {
+                state.loading && state.items.isEmpty() -> LoadingBox()
+                state.items.isEmpty() -> EmptyState("Nothing here", icon = Icons.Default.Folder)
+                else -> LazyColumn(Modifier.fillMaxSize()) {
+                    items(state.items, key = { it.id }) { item ->
+                        Row(Modifier.fillMaxWidth().clickable { if (item.isDir) vm.open(item) else onPick(item) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(iconFor(item), null, tint = if (item.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (!item.isDir) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
