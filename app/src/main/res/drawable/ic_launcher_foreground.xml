@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A hearth: a flame over a hearthstone, in the skin's silver. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#E8E8E8"
+        android:pathData="M54,22c-2,9 -9,13 -13,20c-4,7 -3,15 3,20c-1,-6 2,-10 5,-12c0,6 3,9 7,11c4,-3 6,-8 5,-13c3,3 6,8 5,14c8,-6 9,-17 4,-25C65,30 58,28 54,22z" />
+    <path android:fillColor="#4A5D6E"
+        android:pathData="M30,72h48v8h-48z" />
+    <path android:fillColor="#C0C0C0"
+        android:pathData="M34,80h40v4h-40z" />
+</vector>

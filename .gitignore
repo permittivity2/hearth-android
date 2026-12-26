@@ -1,0 +1,19 @@
+# Gradle
+.gradle/
+build/
+**/build/
+.kotlin/
+# Local configuration (SDK paths, keys): never in the repo
+local.properties
+*.jks
+*.keystore
+keystore.properties
+# IDE
+.idea/
+*.iml
+.vscode/
+# OS
+.DS_Store
+# Python (tools/)
+__pycache__/
+*.pyc

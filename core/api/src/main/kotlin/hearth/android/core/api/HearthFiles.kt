@@ -1,0 +1,139 @@
+package hearth.android.core.api
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
+import okio.source
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import kotlin.coroutines.coroutineContext
+
+/** Progress of a transfer: bytes done, the total when known (-1 otherwise). */
+typealias Progress = (done: Long, total: Long) -> Unit
+
+/** What a download answered besides its bytes. */
+data class DownloadInfo(val fileName: String?, val contentType: String?, val length: Long)
+
+/** One file to upload: its name, type, size when known and a way to open its bytes (again, for a retry). */
+data class UploadPart(val fileName: String, val mimeType: String?, val size: Long, val open: () -> InputStream)
+
+/**
+ * The abilities that carry bytes: `drive-download` (Range requests work as on the drive), `drive-upload`
+ * (multipart/form-data with `id` of the folder and one `file` part per file), `mail-attachment`.
+ */
+class HearthFiles(private val suite: Suite, private val http: OkHttpClient) {
+
+    /** `GET /api/v1/drive/file?id=`: the file's bytes. */
+    suspend fun downloadDriveFile(id: Long, into: OutputStream, progress: Progress? = null): DownloadInfo =
+        download(suite.api(Abilities.Paths.DRIVE_DOWNLOAD).newBuilder().addQueryParameter("id", id.toString()).build().toString(), into, progress)
+
+    /** `GET /api/v1/mail/messages/{uid}/attachments/{n}?mailbox=`: the attachment's bytes. */
+    suspend fun downloadAttachment(uid: Long, index: Int, mailbox: String, into: OutputStream, progress: Progress? = null): DownloadInfo {
+        val path = Abilities.Paths.MAIL_ATTACHMENT.replace("{uid}", uid.toString()).replace("{n}", index.toString())
+        return download(suite.api(path).newBuilder().addQueryParameter("mailbox", mailbox).build().toString(), into, progress)
+    }
+
+    /**
+     * Streams [url] into [into], resuming with a Range request after a dropped connection (up to three tries,
+     * from the bytes already written). The output stream is appended to, never rewound.
+     */
+    suspend fun download(url: String, into: OutputStream, progress: Progress? = null, maxTries: Int = 3): DownloadInfo = withContext(Dispatchers.IO) {
+        var written = 0L
+        var total = -1L
+        var info: DownloadInfo? = null
+        var lastFailure: IOException? = null
+        for (attempt in 1..maxTries) {
+            coroutineContext.ensureActive()
+            val b = Request.Builder().url(url).header("Accept", "*/*")
+            if (written > 0) b.header("Range", "bytes=$written-")
+            try {
+                http.newCall(b.build()).execute().use { response ->
+                    if (written > 0 && response.code == 200) throw ApiError(0, "the server restarted the download from the start")
+                    if (!response.isSuccessful) throw ApiError.from(response)
+                    val body = response.body
+                    if (info == null) {
+                        total = response.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: body.contentLength().let { if (it >= 0) it + written else -1 }
+                        info = DownloadInfo(fileNameOf(response.header("Content-Disposition")), response.header("Content-Type"), total)
+                    }
+                    val buffer = ByteArray(64 * 1024)
+                    body.byteStream().use { input ->
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            into.write(buffer, 0, n)
+                            written += n
+                            progress?.invoke(written, total)
+                        }
+                    }
+                    into.flush()
+                    return@withContext info!!
+                }
+            } catch (e: IOException) {
+                lastFailure = e
+                if (attempt == maxTries) throw ApiError(0, "the download broke off: ${e.message ?: "connection lost"}")
+            }
+        }
+        throw ApiError(0, "the download broke off: ${lastFailure?.message ?: "connection lost"}")
+    }
+
+    /**
+     * `POST /api/v1/drive/upload`: the parts into the folder [folderId] (null: the top folder), with progress over
+     * all bytes. The API takes 64 MB in one request; the caller splits bigger sets.
+     */
+    suspend fun uploadToDrive(folderId: Long?, parts: List<UploadPart>, progress: Progress? = null): DriveUploadResult = withContext(Dispatchers.IO) {
+        require(parts.isNotEmpty()) { "nothing to upload" }
+        val total = parts.sumOf { if (it.size >= 0) it.size else 0L }
+        var done = 0L
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+        if (folderId != null) multipart.addFormDataPart("id", folderId.toString()) else multipart.addFormDataPart("dir", "")
+        for (part in parts) {
+            val body = StreamRequestBody(part) { n -> done += n; progress?.invoke(done, total) }
+            multipart.addFormDataPart("file", part.fileName, body)
+        }
+        val request = Request.Builder().url(suite.api(Abilities.Paths.DRIVE_UPLOAD)).post(multipart.build()).build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw ApiError.from(response)
+            HearthJson.decodeFromString(DriveUploadResult.serializer(), response.body.string())
+        }
+    }
+
+    companion object {
+        /** The filename of a Content-Disposition header: `filename*=UTF-8''...` first, then `filename=` (quoted or not). */
+        fun fileNameOf(disposition: String?): String? {
+            if (disposition == null) return null
+            Regex("""filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)""").find(disposition)?.let {
+                return runCatching { java.net.URLDecoder.decode(it.groupValues[1].trim(), "UTF-8") }.getOrNull()?.takeIf { s -> s.isNotBlank() }
+            }
+            Regex("""filename\s*=\s*"((?:[^"\\]|\\.)*)"""").find(disposition)?.let { return it.groupValues[1].replace("\\\"", "\"").takeIf { s -> s.isNotBlank() } }
+            Regex("""filename\s*=\s*([^;]+)""").find(disposition)?.let { return it.groupValues[1].trim().takeIf { s -> s.isNotBlank() } }
+            return null
+        }
+    }
+}
+
+/** A request body read from a stream the part opens, counting the bytes as they go out. */
+private class StreamRequestBody(private val part: UploadPart, private val onBytes: (Long) -> Unit) : RequestBody() {
+    override fun contentType(): MediaType? = (part.mimeType ?: "application/octet-stream").toMediaTypeOrNull()
+    override fun contentLength(): Long = part.size
+    override fun writeTo(sink: BufferedSink) {
+        part.open().use { input ->
+            val source = input.source()
+            val buffer = okio.Buffer()
+            while (true) {
+                val n = source.read(buffer, 64 * 1024)
+                if (n < 0) break
+                sink.write(buffer, n)
+                onBytes(n)
+            }
+        }
+    }
+}

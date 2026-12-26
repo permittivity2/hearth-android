@@ -1,0 +1,256 @@
+package hearth.android.core.api
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+
+// The API's answers as the records in Hearth::API::Abilities describe them (hearthd's cli/abilities.json carries the
+// same). Hand-written in v1, shaped so tools/abilities_to_kotlin.py can grow into generating them. Timestamps stay
+// strings (ISO 8601 UTC; the notes app writes "2026-12-20 10:00:00+00") and are formatted in the UI.
+
+// ---- account -----------------------------------------------------------------------------------------------------------
+
+@Serializable
+data class Account(
+    @SerialName("account_id") val accountId: Long = 0,
+    val email: String = "",
+    @SerialName("display_name") val displayName: String? = null,
+    val roles: List<String> = emptyList(),
+    val status: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("recovery_email") val recoveryEmail: String? = null,
+    val domain: String? = null,
+    val limits: Map<String, Limit> = emptyMap(),
+    val usage: Map<String, Usage> = emptyMap(),
+    val drive: AccountDrive? = null,
+    val token: TokenInfo? = null,
+) {
+    val isAdmin: Boolean get() = "admin" in roles
+}
+
+@Serializable
+data class Limit(@SerialName("limit_mb") val limitMb: Long? = null, @SerialName("own_limit") val ownLimit: Boolean = false, val over: Boolean = false)
+
+@Serializable
+data class Usage(val bytes: Long? = null, val messages: Long? = null, val files: Long? = null, @SerialName("counted_ago") val countedAgo: Long? = null)
+
+@Serializable
+data class AccountDrive(@SerialName("webdav_url") val webdavUrl: String? = null)
+
+@Serializable
+data class TokenInfo(val kind: String? = null, val scope: String? = null, val name: String? = null, @SerialName("expires_at") val expiresAt: String? = null)
+
+// ---- mail --------------------------------------------------------------------------------------------------------------
+
+@Serializable
+data class Mailbox(val name: String, val role: String? = null, val messages: Long = 0, val unseen: Long = 0)
+
+@Serializable
+data class MailboxList(val items: List<Mailbox> = emptyList(), val total: Long = 0)
+
+@Serializable
+data class MailFlags(val seen: Boolean = false, val flagged: Boolean = false, val answered: Boolean = false, val draft: Boolean = false)
+
+@Serializable
+data class MailHeader(
+    val uid: Long,
+    val from: String? = null,
+    val to: String? = null,
+    val cc: String? = null,
+    val subject: String? = null,
+    val date: String? = null,
+    val flags: MailFlags = MailFlags(),
+    val size: Long? = null,
+    @SerialName("has_attachments") val hasAttachments: Boolean = false,
+)
+
+@Serializable
+data class MailPage(
+    val mailbox: String = "INBOX",
+    val items: List<MailHeader> = emptyList(),
+    val total: Long = 0,
+    /** The last UID of the page when there are older ones (`before=` of the next call), null at the end. */
+    val next: Long? = null,
+)
+
+@Serializable
+data class MailAttachment(val index: Int, val name: String? = null, val type: String? = null, val size: Long? = null)
+
+@Serializable
+data class MailMessage(
+    val uid: Long,
+    val mailbox: String = "INBOX",
+    val from: String? = null,
+    @SerialName("from_address") val fromAddress: String? = null,
+    val to: String? = null,
+    val cc: String? = null,
+    @SerialName("reply_to") val replyTo: String? = null,
+    val subject: String? = null,
+    val date: String? = null,
+    @SerialName("message_id") val messageId: String? = null,
+    @SerialName("in_reply_to") val inReplyTo: String? = null,
+    val flags: MailFlags = MailFlags(),
+    val size: Long? = null,
+    val text: String? = null,
+    @SerialName("text_from") val textFrom: String? = null,
+    val attachments: List<MailAttachment> = emptyList(),
+)
+
+@Serializable
+data class SendMailRequest(
+    val to: List<String>,
+    val cc: List<String> = emptyList(),
+    val bcc: List<String> = emptyList(),
+    val subject: String = "",
+    val text: String = "",
+    val from: String? = null,
+    @SerialName("in_reply_to") val inReplyTo: String? = null,
+)
+
+@Serializable
+data class SendMailResult(
+    @SerialName("message_id") val messageId: String? = null,
+    val from: String? = null,
+    val to: List<String> = emptyList(),
+    val queued: String? = null,
+    @SerialName("saved_to") val savedTo: String? = null,
+)
+
+@Serializable
+data class MoveMailRequest(val mailbox: String, val to: String)
+
+@Serializable
+data class MoveMailResult(val uid: Long = 0, val mailbox: String? = null, val to: String? = null, @SerialName("new_uid") val newUid: Long? = null)
+
+@Serializable
+data class FlagMailRequest(val mailbox: String, val seen: Boolean? = null, val flagged: Boolean? = null, val answered: Boolean? = null)
+
+@Serializable
+data class FlagMailResult(val uid: Long = 0, val mailbox: String? = null, val flags: MailFlags = MailFlags())
+
+@Serializable
+data class DeleteMailResult(val uid: Long = 0, val mailbox: String? = null, val trashed: Boolean = false, val to: String? = null, @SerialName("new_uid") val newUid: Long? = null, val deleted: Boolean = false)
+
+// ---- drive -------------------------------------------------------------------------------------------------------------
+
+@Serializable
+data class DriveItem(
+    val id: Long,
+    @SerialName("parent_id") val parentId: Long? = null,
+    val name: String,
+    val rel: String? = null,
+    /** folder, image, video, pdf, text, or null. */
+    val kind: String? = null,
+    val size: Long? = null,
+    @SerialName("is_dir") val isDir: Boolean = false,
+    val modified: String? = null,
+    val created: String? = null,
+)
+
+@Serializable
+data class DriveListing(val total: Long = 0, val truncated: Boolean = false, val items: List<DriveItem> = emptyList())
+
+@Serializable
+data class DriveMkdirRequest(val id: Long? = null, val dir: String? = null, val name: String)
+
+@Serializable
+data class DriveMkdirResult(val ok: Boolean = true, val path: String? = null, val id: Long? = null, @SerialName("parent_id") val parentId: Long? = null, val notice: String? = null)
+
+@Serializable
+data class DriveRenameRequest(val id: Long, val name: String)
+
+@Serializable
+data class DriveRenameResult(val ok: Boolean = true, val path: String? = null, val id: Long? = null, val notice: String? = null)
+
+@Serializable
+data class DriveDeleteResult(
+    val ok: Boolean = true,
+    val done: List<String> = emptyList(),
+    val ids: List<Long> = emptyList(),
+    val count: Int = 0,
+    val failed: List<JsonElement> = emptyList(),
+    val notice: String? = null,
+    val trashed: Int = 0,
+)
+
+@Serializable
+data class DriveShareRequest(val id: Long, @SerialName("expires_days") val expiresDays: Int = 7)
+
+@Serializable
+data class DriveShareResult(val ok: Boolean = true, val id: Long? = null, val token: String? = null, val url: String? = null, val notice: String? = null)
+
+@Serializable
+data class DriveUploadedItem(val id: Long? = null, val path: String? = null, val name: String? = null, val size: Long? = null)
+
+@Serializable
+data class DriveUploadResult(
+    val ok: Boolean = true,
+    val uploaded: Int = 0,
+    val folders: Int = 0,
+    val skipped: List<JsonElement> = emptyList(),
+    val notice: String? = null,
+    val items: List<DriveUploadedItem> = emptyList(),
+)
+
+// ---- notes -------------------------------------------------------------------------------------------------------------
+
+@Serializable
+data class Note(
+    @SerialName("note_id") val noteId: Long,
+    val title: String? = null,
+    val format: String? = "markdown",
+    val notebook: String? = null,
+    val folder: String? = null,
+    val pinned: Boolean = false,
+    val revision: Long = 0,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
+    val preview: String? = null,
+    val size: Long? = null,
+    val body: String? = null,
+)
+
+@Serializable
+data class NotesList(val notes: List<Note> = emptyList())
+
+@Serializable
+data class Notebook(val name: String, val notes: Long = 0, val folders: List<String> = emptyList())
+
+@Serializable
+data class NotebooksList(val notebooks: List<Notebook> = emptyList())
+
+@Serializable
+data class NoteCreateRequest(
+    val title: String? = null,
+    val body: String? = null,
+    val format: String = "markdown",
+    val notebook: String? = null,
+    val folder: String? = null,
+    val pinned: Boolean? = null,
+)
+
+@Serializable
+data class NoteUpdateRequest(
+    val revision: Long,
+    val title: String? = null,
+    val body: String? = null,
+    val format: String? = null,
+    val notebook: String? = null,
+    val folder: String? = null,
+    val pinned: Boolean? = null,
+)
+
+// ---- the connected apps ------------------------------------------------------------------------------------------------
+
+@Serializable
+data class ConnectedApp(
+    @SerialName("client_id") val clientId: String,
+    val name: String? = null,
+    val scope: String? = null,
+    @SerialName("granted_at") val grantedAt: String? = null,
+    @SerialName("last_used_at") val lastUsedAt: String? = null,
+    val tokens: Int? = null,
+)
+
+@Serializable
+data class ConnectedApps(val items: List<ConnectedApp> = emptyList(), val total: Long = 0)
