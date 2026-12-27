@@ -1,0 +1,215 @@
+package hearth.android.app.home
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Note
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import hearth.android.core.api.SearchAnswer
+import hearth.android.core.api.SearchHit
+import hearth.android.core.api.apiCall
+import hearth.android.core.api.userMessage
+import hearth.android.core.ui.EmptyState
+import hearth.android.core.ui.ErrorBanner
+import hearth.android.core.ui.LoadingBox
+import hearth.android.core.ui.formatStamp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** Where a hit of the suite's search leads in the app; [Web] is a page of the suite (calendar, contacts). */
+sealed interface SearchTarget {
+    data class Message(val mailbox: String, val uid: Long) : SearchTarget
+    data class Note(val id: Long) : SearchTarget
+    data class Folder(val id: Long, val name: String) : SearchTarget
+    data class File(val id: Long, val name: String) : SearchTarget
+    data class Web(val url: String) : SearchTarget
+
+    companion object {
+        /** The hit's place in the app, read from its fields and the link the suite gives it; null when it names nothing. */
+        fun of(source: String, hit: SearchHit): SearchTarget? {
+            val url = hit.url
+            return when (source) {
+                "mail" -> hit.mailTarget()?.let { (box, uid) -> Message(box, uid) } ?: url?.let { Web(it) }
+                "notes" -> url?.let { Regex("/n/(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() }?.let { Note(it) } ?: url?.let { Web(it) }
+                "files" -> {
+                    val id = url?.let { Regex("/[df]/(\\d+)(?:[/?#]|$)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+                    val name = hit.title ?: "file"
+                    when {
+                        id == null -> url?.let { Web(it) }
+                        hit.kind == "folder" -> Folder(id, name)
+                        else -> File(id, name)
+                    }
+                }
+                else -> url?.let { Web(it) }
+            }
+        }
+
+        /** The order the sections show in, and their names. */
+        val ORDER = listOf("mail", "notes", "files", "calendar", "contacts")
+        fun label(source: String): String = when (source) { "mail" -> "Mail"; "notes" -> "Notes"; "files" -> "Files"; "calendar" -> "Calendar"; "contacts" -> "Contacts"; else -> source.replaceFirstChar { it.uppercase() } }
+    }
+}
+
+/** A snippet with the suite's `<b>` marks as bold and every other tag dropped. */
+fun snippetText(snippet: String, html: Boolean): AnnotatedString {
+    if (!html) return AnnotatedString(snippet)
+    val unescape = { s: String -> s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&") }
+    return buildAnnotatedString {
+        var rest = snippet
+        while (rest.isNotEmpty()) {
+            val open = rest.indexOf("<b>")
+            if (open < 0) { append(unescape(rest.replace(Regex("<[^>]+>"), ""))); break }
+            append(unescape(rest.substring(0, open).replace(Regex("<[^>]+>"), "")))
+            val close = rest.indexOf("</b>", open + 3).let { if (it < 0) rest.length else it }
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(unescape(rest.substring(open + 3, close).replace(Regex("<[^>]+>"), ""))) }
+            rest = if (close + 4 <= rest.length) rest.substring(close + 4) else ""
+        }
+    }
+}
+
+data class SearchState(val query: String = "", val loading: Boolean = false, val answer: SearchAnswer? = null, val error: String? = null)
+
+/** The suite's one search (`search`), asked when the person presses Search. */
+class SearchViewModel(private val ask: suspend (String) -> SearchAnswer) : ViewModel() {
+    private val _state = MutableStateFlow(SearchState())
+    val state: StateFlow<SearchState> = _state.asStateFlow()
+    private var job: Job? = null
+
+    fun search(q: String) {
+        val query = q.trim()
+        job?.cancel()
+        if (query.isEmpty()) { _state.value = SearchState(); return }
+        _state.update { it.copy(query = query, loading = true, error = null) }
+        job = viewModelScope.launch {
+            runCatching { ask(query) }
+                .onSuccess { a -> _state.update { it.copy(loading = false, answer = a) } }
+                .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SearchScreen(graph: hearth.android.app.HearthGraph, onOpen: (SearchTarget) -> Unit) {
+    val vm: SearchViewModel = viewModel(factory = viewModelFactory { initializer { SearchViewModel { q -> apiCall { graph.client().api.search(q = q) } } } })
+    val state by vm.state.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("") }
+
+    Scaffold(topBar = { TopAppBar(title = { Text("Search") }) }) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                placeholder = { Text("Mail, notes, files, calendar, contacts") },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = ""; vm.search("") }) { Icon(Icons.Default.Close, "Clear") } },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { vm.search(query) }),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("search-box"),
+            )
+            state.error?.let { ErrorBanner(it, onRetry = { vm.search(query) }) }
+            val answer = state.answer
+            when {
+                state.loading -> LoadingBox(label = "Asking the suite")
+                answer == null -> EmptyState("Search everything", detail = "One search over your mail, notes, files, calendar and contacts -- whatever the suite runs.", icon = Icons.Default.Search)
+                else -> {
+                    val sources = (SearchTarget.ORDER.filter { it in answer.results } + answer.results.keys.filter { it !in SearchTarget.ORDER })
+                    if (sources.all { answer.results[it]?.hits.isNullOrEmpty() }) EmptyState("Nothing found for \"${state.query}\"", icon = Icons.Default.Search)
+                    else LazyColumn(Modifier.fillMaxSize().testTag("search-results")) {
+                        sources.forEach { source ->
+                            val r = answer.results[source] ?: return@forEach
+                            if (r.hits.isEmpty() && r.error == null) return@forEach
+                            item(key = "h-$source") {
+                                Text(SearchTarget.label(source) + if (r.total > r.hits.size) " (${r.hits.size} of ${r.total})" else " (${r.hits.size})",
+                                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp))
+                            }
+                            r.error?.let { item(key = "e-$source") { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) } }
+                            items(r.hits.withIndex().toList(), key = { "$source-${it.index}" }) { (_, hit) ->
+                                val target = SearchTarget.of(source, hit)
+                                HitRow(hit, iconFor(source, hit), enabled = target != null) { target?.let(onOpen) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun iconFor(source: String, hit: SearchHit): ImageVector = when (source) {
+    "mail" -> Icons.Default.Email
+    "notes" -> Icons.AutoMirrored.Filled.Note
+    "files" -> if (hit.kind == "folder") Icons.Default.Folder else Icons.Default.Description
+    "calendar" -> Icons.Default.CalendarMonth
+    "contacts" -> Icons.Default.Contacts
+    else -> Icons.Default.Search
+}
+
+@Composable
+private fun HitRow(hit: SearchHit, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(hit.title?.takeIf { it.isNotBlank() } ?: "(untitled)", style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                hit.snippet?.takeIf { it.isNotBlank() }?.let { Text(snippetText(it, hit.snippetHtml), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(hit.`when`?.let { formatStamp(it) } ?: "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}

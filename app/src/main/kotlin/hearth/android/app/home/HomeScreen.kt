@@ -14,6 +14,8 @@ import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Search
+import hearth.android.core.api.hasSearch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -109,6 +111,7 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
         if (index.hasMail) add(Tab(MailRoutes.LIST, "Mail", Icons.Default.Email))
         if (index.hasDrive) add(Tab("drive", "Drive", Icons.Default.Folder))
         if (index.hasNotes) add(Tab(NotesRoutes.LIST, "Notes", Icons.AutoMirrored.Filled.Note))
+        if (index.hasSearch) add(Tab("search", "Search", Icons.Default.Search))
         if (index.hasChat) add(Tab("chat", "Chat", Icons.AutoMirrored.Filled.Chat))
         add(Tab("settings", "Settings", Icons.Default.Settings))
     }
@@ -145,6 +148,13 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
                         onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), DriveRepository.mimeOf(item)) },
                     )
                 }
+                // a folder opened from elsewhere (a search hit): the drive screen starting there, Up goes to the top
+                composable("drive/folder/{id}?name={name}", arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("name") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                    val id = entry.arguments?.getLong("id") ?: 0L
+                    val name = entry.arguments?.getString("name")?.ifBlank { "Folder" } ?: "Folder"
+                    DriveScreen(graph.drive, graph.downloader, onOpenFile = openUri, startAt = hearth.android.feature.drive.Crumb(id, name),
+                        onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") })
+                }
                 composable(DRIVE_PICK) {
                     DriveFilePicker(graph.drive, graph.downloader, title = "Attach from your drive",
                         onPick = { item -> nav.previousBackStackEntry?.savedStateHandle?.set(MailRoutes.PICKED_DRIVE_FILE, "${item.id}|${item.size ?: ""}|${item.name}"); nav.popBackStack() },
@@ -162,6 +172,22 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
                     onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), type) })
             }
             if (index.hasNotes) notesGraph(nav, graph.notes)
+            if (index.hasSearch) composable("search") {
+                val scope = rememberCoroutineScope()
+                SearchScreen(graph, onOpen = { t ->
+                    when (t) {
+                        is SearchTarget.Message -> if (index.hasMail) nav.navigate(MailRoutes.message(t.mailbox, t.uid))
+                        is SearchTarget.Note -> if (index.hasNotes) nav.navigate(NotesRoutes.note(t.id))
+                        is SearchTarget.Folder -> if (index.hasDrive) nav.navigate("drive/folder/${t.id}?name=${Uri.encode(t.name)}")
+                        is SearchTarget.File -> if (index.hasDrive) {
+                            val item = DriveItem(id = t.id, name = t.name)
+                            if (quickViewKind(t.name, null, DriveRepository.mimeOf(item)) != null) nav.navigate("drive/view/${t.id}?name=${Uri.encode(t.name)}&kind=")
+                            else scope.launch { runCatching { graph.drive.download(item, graph.downloader) }.onSuccess { f -> openUri(f.uri, f.mimeType) } }
+                        }
+                        is SearchTarget.Web -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(t.url))) }
+                    }
+                })
+            }
             if (index.hasChat) composable("chat") { ChatScreen(graph.chat) }
             composable("settings") { SettingsScreen(graph, onAbout = { nav.navigate("about") }) }
             composable("about") { AboutScreen(graph, onBack = { nav.popBackStack() }) }
