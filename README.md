@@ -2,12 +2,15 @@
 
 Mail, drive and notes of a [Hearth](https://github.com/permittivity2/hearth) suite on a phone, through the suite's
 API: one sign-in on the suite's own login page, then your mail (folders, read, reply, forward, move, flag, search
-across folders, an outbox that sends when the network is back, attachments where the suite takes them), your
-drive (browse, download, upload -- big files in parts where the suite takes them -- share links, the system share
-sheet, images and PDFs opened in the app) and your notes (search, read, edit, write), each list kept on the phone
+across folders, an outbox that sends when the network is back, attachments where the suite takes them; a long
+press selects several for read/unread/archive/delete, a swipe right archives after an "Archive?", unread mail
+carries a dot, and every such change shows at once while the suite confirms it), your drive (browse, download,
+upload -- big files in parts where the suite takes them -- share links through Android's share sheet, files sent
+to it from other apps, images and PDFs opened in the app) and your notes (search, read, edit, write, share as
+text; text sent from other apps becomes a note), the suite's one search as its own tab, each list kept on the phone
 so it opens at once; a check for new mail in the background with one notification per message; a biometric lock;
-and a place kept for chat the day a suite grows it. Native Kotlin, Jetpack Compose, Material 3, in the suite's
-dark skin. AGPL-3.0, like hearthd.
+a Dark / Light / as-the-phone theme; and a place kept for chat the day a suite grows it. Native Kotlin, Jetpack
+Compose, Material 3, in the suite's skin. AGPL-3.0, like hearthd.
 
 The stock build is Gardner's (`com.silverliningsllc.hearth`, Google Play later); nothing else in the code names a
 suite -- a fork sets its own name, colours, default suite and package in one file (below).
@@ -30,6 +33,9 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   listings), the outbox and the background check's bookmarks; WorkManager sends the outbox and checks for new mail
   every 15 minutes (`mail-changes` when the suite has it, else `mail-list` by UID); `BiometricPrompt` locks the app
   after five minutes away. `docs/offline-and-background.md`.
+- **Changes show at once**: reading, marking unread, moving, archiving and deleting mail change the list, the
+  folder's unread badge and the phone's copy before the suite answers (`MailLive`, a bus the mail screens share);
+  the suite is asked after, and a refusal puts the message back with the suite's sentence.
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).
 
