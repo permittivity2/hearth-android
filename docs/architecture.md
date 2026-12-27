@@ -74,3 +74,25 @@ repositories (paging by `before`, batches, stale revisions, Markdown, the cache 
 outcomes, the poll with `mail-changes` and without, the one-box search, the chunked upload and its refusal), the
 connect link, the lock policy, the cache-age words. On a device (`connectedDebugAndroidTest`): the onboarding's three
 ways in, the Room DAOs, the lock screen, the cache-age line.
+
+## Several suites at once (0.4.0)
+- **The store** (`TokenStore`): `sessions` is a JSON list of `StoredSession`, one per base domain, `active` the base
+  domain on the screen, `client.<bd>` the registration of each suite (kept after a detach, so attaching it again
+  registers nothing new). A 0.3.x install kept one session under `session`: `PreferencesTokenStore.migrate` moves it
+  into the list on the first start of 0.4.0 as the active account, with `cacheName = hearth-cache.db` (the file it
+  already had); nothing is asked of the person.
+- **Per account** (`AccountGraph` in `HearthApp.kt`): a `SessionManager` (refreshes only its own tokens; a refusal
+  signs out only that account), the API client, the Room file `hearth-cache-<bd>.db` (or the 0.3.x one), its own
+  `MailLive` bus, the ability index and account answer, `address` and the INBOX `unread` count (a Room flow the list,
+  the poll and every read or move keep current; `mail-changes` answers the counts per folder).
+- **Global** (`HearthGraph`): the settings (theme, lock, the check's interval), the lock, the notifier, the
+  WorkManager jobs. `MailPollWorker` runs `PollAll` over every attached account (one suite down does not stop the
+  others; the run is retried only when none answered); `OutboxWorker` drains every account's outbox. Notifications
+  are grouped per account, name it in their sub-text and carry `hearth.open_account`; tapping one switches to it.
+- **The screens** are keyed by the active account: switching rebuilds the tabs, so every view model is the new
+  account's. The switcher (`AccountSwitcher`), `ModifyDomainsScreen` and `AttachScreen` (the first run's three ways
+  in) live in `app/home/AccountSwitcher.kt`; `AccountLabel` (the shortening) and `UnreadSummary` are pure and tested.
+- **Detach** (`HearthGraph.detach`): out of the list at once, tokens revoked at the suite's login (best effort), the
+  Room file deleted, the index forgotten, the account's notifications cancelled. A suite that refuses a refresh signs
+  that account out but keeps its file, so a sign-in again finds its copy and its unsent mail.
+

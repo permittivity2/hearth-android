@@ -36,6 +36,13 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
 - **Changes show at once**: reading, marking unread, moving, archiving and deleting mail change the list, the
   folder's unread badge and the phone's copy before the suite answers (`MailLive`, a bus the mail screens share);
   the suite is asked after, and a refusal puts the message back with the suite's sentence.
+- **Several suites at once** (0.4.0): each attached base domain is an account with its own registration, tokens,
+  copy of the lists (a Room file of its own), outbox, unread state and bookmarks. The mail list's bar shows the
+  active one as `name@domain` (shortened to `nam..@domai..org` when narrow), a drop-down lists every account with
+  its unread and ends with "Modify Hearth Domains" (attach another, detach one: detaching forgets it on the phone
+  and revokes its tokens, never touches the suite), and a red number counts the other accounts' unread. The
+  background check and the outbox run for every account; a notification names its account and opens it.
+  Mail, Drive, Notes and Search follow the active account. A 0.3.x install keeps its one account as it was.
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).
 
