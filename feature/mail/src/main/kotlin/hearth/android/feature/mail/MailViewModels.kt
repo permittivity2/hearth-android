@@ -41,7 +41,12 @@ data class MailListState(
     val error: String? = null,
     val notice: String? = null,
     val outboxPending: Int = 0,
+    /** The rows picked by a long press and taps; the bar acts on them. */
+    val selected: Set<Long> = emptySet(),
+    /** Moves and deletions said at once and not yet confirmed by the suite (MailLive). */
+    val pending: Map<Long, PendingRemoval> = emptyMap(),
 ) {
+    val selecting: Boolean get() = selected.isNotEmpty()
     val canLoadMore: Boolean get() = next != null && !loadingMore && !loading && hits == null
     val current: Mailbox? get() = mailboxes.firstOrNull { it.name == mailbox }
     val searching: Boolean get() = query.isNotBlank()
@@ -54,6 +59,7 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
 
     init {
         viewModelScope.launch { repo.cache.outboxWatch().collect { rows -> _state.update { it.copy(outboxPending = rows.count { r -> !r.isSent }) } } }
+        viewModelScope.launch { repo.live.events.collect { e -> _state.update { it.applyEvent(e) } } }
         openFromCacheThenRefresh()
     }
 
@@ -63,7 +69,7 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
             val boxes = repo.cachedMailboxes()
             val page = repo.cachedHeaders(_state.value.mailbox)
             if (boxes != null || page != null) _state.update {
-                it.copy(mailboxes = boxes?.items ?: it.mailboxes, items = page?.items ?: it.items, total = (page?.items?.size ?: 0).toLong(), fetchedAt = page?.fetchedAt ?: boxes?.fetchedAt, fromCache = page != null)
+                it.copy(mailboxes = boxes?.items ?: it.mailboxes, items = page?.items?.let { p -> it.withoutPending(p) } ?: it.items, total = (page?.items?.size ?: 0).toLong(), fetchedAt = page?.fetchedAt ?: boxes?.fetchedAt, fromCache = page != null)
             }
             refresh()
         }
@@ -82,7 +88,7 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
                 it.copy(
                     loading = false, refreshing = false,
                     mailboxes = boxes.getOrDefault(it.mailboxes),
-                    items = page.getOrNull()?.items ?: it.items,
+                    items = page.getOrNull()?.items?.let { p -> it.withoutPending(p) } ?: it.items,
                     total = page.getOrNull()?.total ?: it.total,
                     next = page.getOrNull()?.next ?: it.next.takeIf { _ -> !ok },
                     fetchedAt = if (ok) System.currentTimeMillis() else it.fetchedAt,
@@ -122,14 +128,14 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         viewModelScope.launch {
             _state.update { it.copy(loadingMore = true) }
             runCatching { repo.page(s.mailbox, before = before, q = s.query) }
-                .onSuccess { page -> _state.update { it.copy(loadingMore = false, items = it.items + page.items.filter { p -> it.items.none { h -> h.uid == p.uid } }, next = page.next) } }
+                .onSuccess { page -> _state.update { it.copy(loadingMore = false, items = it.items + it.withoutPending(page.items).filter { p -> it.items.none { h -> h.uid == p.uid } }, next = page.next) } }
                 .onFailure { e -> _state.update { it.copy(loadingMore = false, error = e.userMessage()) } }
         }
     }
 
     fun openMailbox(name: String) {
         if (name == _state.value.mailbox) return
-        _state.update { it.copy(mailbox = name, items = emptyList(), next = null, query = "", hits = null, fetchedAt = null, fromCache = false, error = null) }
+        _state.update { it.copy(mailbox = name, items = emptyList(), next = null, query = "", hits = null, fetchedAt = null, fromCache = false, error = null, selected = emptySet()) }
         openFromCacheThenRefresh()
     }
 
@@ -153,13 +159,32 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         }
     }
 
-    fun trash(header: MailHeader) {
-        val mailbox = _state.value.mailbox
-        viewModelScope.launch {
-            runCatching { repo.trash(mailbox, header.uid) }
-                .onSuccess { r -> removed(header.uid); _state.update { it.copy(notice = if (r.deleted) "Deleted" else "Moved to ${r.to ?: "Trash"}") } }
-                .onFailure { e -> _state.update { it.copy(error = e.userMessage()) } }
-        }
+    fun trash(header: MailHeader) = trashAll(listOf(header))
+    fun archive(header: MailHeader) = archiveAll(listOf(header))
+
+    // ---- selection: a long press starts it, taps add and take away; the bar acts on the rows picked ----
+
+    fun select(uid: Long) { _state.update { it.toggleSelected(uid) } }
+    fun clearSelection() { _state.update { it.clearSelection() } }
+
+    fun markSelected(seen: Boolean) {
+        val s = _state.value
+        val rows = s.selectedHeaders()
+        _state.update { it.clearSelection() }
+        repo.setSeen(s.mailbox, rows.associate { it.uid to it.flags.seen }, seen)
+    }
+    fun archiveSelected() { archiveAll(_state.value.selectedHeaders()); clearSelection() }
+    fun trashSelected() { trashAll(_state.value.selectedHeaders()); clearSelection() }
+
+    private fun archiveAll(rows: List<MailHeader>) {
+        val s = _state.value
+        val to = archiveFolder(s.mailboxes)
+        if (to == s.mailbox) { _state.update { it.copy(notice = "Already in $to") }; return }
+        repo.moveAway(s.mailbox, rows.map { it.uid }.toSet(), rows.count { !it.flags.seen }, to, done = "Archived")
+    }
+    private fun trashAll(rows: List<MailHeader>) {
+        val s = _state.value
+        repo.trashAway(s.mailbox, rows.map { it.uid }.toSet(), rows.count { !it.flags.seen }, s.mailboxes)
     }
 
     fun clearNotice() { _state.update { it.copy(notice = null) } }
@@ -187,7 +212,8 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
             runCatching { repo.read(mailbox, uid) }
                 .onSuccess { m ->
                     _state.update { it.copy(message = m, loading = false) }
-                    if (!m.flags.seen) runCatching { repo.markSeen(mailbox, uid) }.onSuccess { _state.update { s -> s.copy(message = s.message?.copy(flags = s.message.flags.copy(seen = true))) } }
+                    // read: the list and its badge change at once; the suite is told after (and the change undone if it refuses)
+                    if (!m.flags.seen) { repo.setSeen(mailbox, mapOf(uid to false), true); _state.update { s -> s.copy(message = s.message?.copy(flags = s.message.flags.copy(seen = true))) } }
                 }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
             val boxes = repo.cachedMailboxes()?.items?.takeIf { it.isNotEmpty() } ?: runCatching { repo.mailboxes() }.getOrNull()
@@ -203,27 +229,30 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
     }
 
     fun markUnread() {
-        viewModelScope.launch {
-            runCatching { repo.markSeen(mailbox, uid, false) }
-                .onSuccess { _state.update { s -> s.copy(message = s.message?.copy(flags = s.message.flags.copy(seen = false)), notice = "Marked unread") } }
-                .onFailure { e -> _state.update { it.copy(error = e.userMessage()) } }
-        }
+        val m = _state.value.message ?: return
+        repo.setSeen(mailbox, mapOf(uid to m.flags.seen), false)
+        _state.update { s -> s.copy(message = s.message?.copy(flags = s.message.flags.copy(seen = false)), notice = "Marked unread") }
     }
 
+    /** Gone from the list at once and the screen closes; the suite confirms after, or the message comes back with why. */
     fun moveTo(folder: String) {
-        viewModelScope.launch {
-            runCatching { repo.move(mailbox, uid, folder) }
-                .onSuccess { _state.update { it.copy(gone = true, notice = "Moved to $folder") } }
-                .onFailure { e -> _state.update { it.copy(error = e.userMessage()) } }
-        }
+        val m = _state.value.message ?: return
+        repo.moveAway(mailbox, setOf(uid), if (m.flags.seen) 0 else 1, folder)
+        _state.update { it.copy(gone = true) }
+    }
+
+    fun archive() {
+        val to = archiveFolder(_state.value.mailboxes)
+        if (to == mailbox) { _state.update { it.copy(notice = "Already in $to") }; return }
+        val m = _state.value.message ?: return
+        repo.moveAway(mailbox, setOf(uid), if (m.flags.seen) 0 else 1, to, done = "Archived")
+        _state.update { it.copy(gone = true) }
     }
 
     fun trash() {
-        viewModelScope.launch {
-            runCatching { repo.trash(mailbox, uid) }
-                .onSuccess { r -> _state.update { it.copy(gone = true, notice = if (r.deleted) "Deleted" else "Moved to ${r.to ?: "Trash"}") } }
-                .onFailure { e -> _state.update { it.copy(error = e.userMessage()) } }
-        }
+        val m = _state.value.message
+        repo.trashAway(mailbox, setOf(uid), if (m == null || m.flags.seen) 0 else 1, _state.value.mailboxes)
+        _state.update { it.copy(gone = true) }
     }
 
     fun save(attachment: MailAttachment, onSaved: (SavedFile) -> Unit) {

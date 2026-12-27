@@ -38,6 +38,9 @@ interface MailDao {
     @Query("UPDATE mail_headers SET seen = COALESCE(:seen, seen), flagged = COALESCE(:flagged, flagged) WHERE mailbox = :mailbox AND uid = :uid")
     suspend fun updateFlags(mailbox: String, uid: Long, seen: Boolean?, flagged: Boolean?)
     @Query("DELETE FROM mail_headers WHERE mailbox = :mailbox AND uid = :uid") suspend fun remove(mailbox: String, uid: Long)
+    /** A folder's counts moved by what the phone just did (read, moved, archived) before the suite's next answer. */
+    @Query("UPDATE mailboxes SET messages = MAX(0, messages + :messages), unseen = MAX(0, unseen + :unseen) WHERE name = :mailbox")
+    suspend fun adjustCounts(mailbox: String, messages: Long, unseen: Long)
     @Query("DELETE FROM mail_headers WHERE mailbox = :mailbox AND uid NOT IN (SELECT uid FROM mail_headers WHERE mailbox = :mailbox ORDER BY uid DESC LIMIT :keep)")
     suspend fun trimTo(mailbox: String, keep: Int)
 }

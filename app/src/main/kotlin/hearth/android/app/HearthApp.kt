@@ -11,6 +11,7 @@ import hearth.android.app.work.MailNotifier
 import hearth.android.core.cache.HearthCache
 import hearth.android.feature.drive.RoomDriveCache
 import hearth.android.feature.mail.RoomMailCache
+import hearth.android.feature.mail.MailLive
 import hearth.android.feature.notes.RoomNotesCache
 import hearth.android.core.api.AbilityIndex
 import hearth.android.core.api.Account
@@ -107,7 +108,9 @@ class HearthGraph(private val app: Application) {
         return c
     }
 
-    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache)
+    /** The mail screens' shared bus and the scope that confirms their changes with the suite (MailLive). */
+    val mailLive = MailLive()
+    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive)
     val drive: DriveRepository get() = DriveRepository(client(), { _index.value }, driveCache)
     val notes: NotesRepository get() = NotesRepository(client(), notesCache)
     val chat: ChatRepository get() = ChatRepository.stub { _index.value }

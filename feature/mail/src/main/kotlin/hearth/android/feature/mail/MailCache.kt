@@ -64,6 +64,8 @@ interface MailCache {
     suspend fun addHeaders(mailbox: String, headers: List<MailHeader>, keep: Int = 200)
     suspend fun updateFlags(mailbox: String, uid: Long, seen: Boolean? = null, flagged: Boolean? = null)
     suspend fun remove(mailbox: String, uid: Long)
+    /** Moves a folder's counts by what the phone just did; the suite's next answer replaces them. */
+    suspend fun adjustCounts(mailbox: String, messages: Long = 0, unseen: Long = 0)
     suspend fun newestUid(mailbox: String): Long?
 
     suspend fun outboxAdd(item: OutboxItem): Long
@@ -99,6 +101,7 @@ class RoomMailCache(private val cache: HearthCache) : MailCache {
     }
     override suspend fun updateFlags(mailbox: String, uid: Long, seen: Boolean?, flagged: Boolean?) = cache.mail.updateFlags(mailbox, uid, seen, flagged)
     override suspend fun remove(mailbox: String, uid: Long) = cache.mail.remove(mailbox, uid)
+    override suspend fun adjustCounts(mailbox: String, messages: Long, unseen: Long) = cache.mail.adjustCounts(mailbox, messages, unseen)
     override suspend fun newestUid(mailbox: String): Long? = cache.mail.newestUid(mailbox)
 
     override suspend fun outboxAdd(item: OutboxItem): Long = cache.outbox.insert(item.toEntity())
@@ -151,6 +154,10 @@ class InMemoryMailCache(private val clock: () -> Long = { System.currentTimeMill
     }
     override suspend fun remove(mailbox: String, uid: Long) { pages[mailbox]?.let { old -> pages[mailbox] = old.copy(items = old.items.filterNot { it.uid == uid }) } }
     override suspend fun newestUid(mailbox: String): Long? = pages[mailbox]?.items?.maxOfOrNull { it.uid }
+    override suspend fun adjustCounts(mailbox: String, messages: Long, unseen: Long) {
+        val old = boxes ?: return
+        boxes = old.copy(items = old.items.map { b -> if (b.name == mailbox) b.copy(messages = (b.messages + messages).coerceAtLeast(0), unseen = (b.unseen + unseen).coerceAtLeast(0)) else b })
+    }
 
     override suspend fun outboxAdd(item: OutboxItem): Long { val id = nextId++; outbox.value = outbox.value + item.copy(id = id); return id }
     override suspend fun outboxAll() = outbox.value.sortedByDescending { it.createdAt }

@@ -27,13 +27,15 @@ import hearth.android.core.api.SavedFile
 import hearth.android.core.api.SendMailRequest
 import hearth.android.core.api.SendMailResult
 import hearth.android.core.api.apiCall
+import hearth.android.core.api.userMessage
+import kotlinx.coroutines.Job
 import java.io.OutputStream
 
 /**
  * Mail through the API's `mail-*` family (`docs/api.md`, "Mail"): the folders, pages of headers by UID, one message,
  * its attachments' bytes, send, move, flags, trash. The API opens the mailbox as the person over IMAP for each call.
  */
-class MailRepository(private val client: HearthClient, private val index: () -> AbilityIndex, val cache: MailCache = InMemoryMailCache()) {
+class MailRepository(private val client: HearthClient, private val index: () -> AbilityIndex, val cache: MailCache = InMemoryMailCache(), val live: MailLive = MailLive()) {
 
     /** The folders from the suite; the cache is refreshed with them. */
     suspend fun mailboxes(): List<Mailbox> = apiCall { client.api.mailboxes().items }.also { runCatching { cache.putMailboxes(it) } }
@@ -67,6 +69,66 @@ class MailRepository(private val client: HearthClient, private val index: () -> 
         apiCall { client.api.mailMove(uid, MoveMailRequest(mailbox = mailbox, to = to)) }.also { runCatching { cache.remove(mailbox, uid) } }
     suspend fun trash(mailbox: String, uid: Long): DeleteMailResult =
         apiCall { client.api.mailDelete(uid, mailbox) }.also { runCatching { cache.remove(mailbox, uid) } }
+
+    // ---- changes said at once, confirmed by the suite after (MailLive) ----
+
+    /**
+     * Marks messages read or unread: the screens and the phone's copy change at once, the suite is asked after; a
+     * refusal puts the old state back with the suite's sentence. [current] is each message's seen state as shown now
+     * (only those that change are sent).
+     */
+    fun setSeen(mailbox: String, current: Map<Long, Boolean>, seen: Boolean): Job? {
+        val changed = current.filterValues { it != seen }.keys
+        if (changed.isEmpty()) return null
+        val delta = if (seen) -changed.size else changed.size
+        live.emit(MailEvent.Flags(mailbox, changed, seen = seen, unseenDelta = delta))
+        return live.launch {
+            changed.forEach { runCatching { cache.updateFlags(mailbox, it, seen = seen) } }
+            runCatching { cache.adjustCounts(mailbox, unseen = delta.toLong()) }
+            var why: Throwable? = null
+            val refused = changed.filter { uid -> runCatching { apiCall { client.api.mailFlag(uid, FlagMailRequest(mailbox = mailbox, seen = seen)) } }.onFailure { why = why ?: it }.isFailure }.toSet()
+            if (refused.isNotEmpty()) {
+                val back = if (seen) refused.size else -refused.size
+                refused.forEach { runCatching { cache.updateFlags(mailbox, it, seen = !seen) } }
+                runCatching { cache.adjustCounts(mailbox, unseen = back.toLong()) }
+                live.emit(MailEvent.Flags(mailbox, refused, seen = !seen, unseenDelta = back))
+                live.emit(MailEvent.Failed("Could not mark ${plural(refused.size)} ${if (seen) "read" else "unread"}: ${why?.userMessage()}"))
+            }
+        }
+    }
+
+    /** Moves messages to [to] (Archive is a move): gone from the list at once, back with the reason if the suite refuses. */
+    fun moveAway(mailbox: String, uids: Set<Long>, unseen: Int, to: String, done: String = "Moved to $to"): Long =
+        removeAway(mailbox, uids, unseen, to, done) { uid -> apiCall { client.api.mailMove(uid, MoveMailRequest(mailbox = mailbox, to = to)) } }
+
+    /** Trashes messages (`mail-delete`: to the Trash, or gone for good from the Trash itself), the same way. [mailboxes] names the Trash. */
+    fun trashAway(mailbox: String, uids: Set<Long>, unseen: Int, mailboxes: List<Mailbox>): Long {
+        val trash = mailboxes.firstOrNull { it.role.equals("trash", ignoreCase = true) }?.name ?: mailboxes.firstOrNull { it.name.equals("Trash", ignoreCase = true) }?.name
+        val forGood = trash != null && trash == mailbox
+        return removeAway(mailbox, uids, unseen, if (forGood) null else (trash ?: "Trash"), if (forGood) "Deleted" else "Moved to ${trash ?: "Trash"}") { uid -> apiCall { client.api.mailDelete(uid, mailbox) } }
+    }
+
+    private fun removeAway(mailbox: String, uids: Set<Long>, unseen: Int, to: String?, done: String, call: suspend (Long) -> Unit): Long {
+        val op = live.nextOp()
+        if (uids.isEmpty()) return op
+        live.emit(MailEvent.Removed(op, mailbox, uids, to, unseen))
+        live.launch {
+            val kept = runCatching { cache.headers(mailbox)?.items?.filter { it.uid in uids } }.getOrNull().orEmpty()
+            uids.forEach { runCatching { cache.remove(mailbox, it) } }
+            runCatching { cache.adjustCounts(mailbox, messages = -uids.size.toLong(), unseen = -unseen.toLong()) }
+            if (to != null) runCatching { cache.adjustCounts(to, messages = uids.size.toLong(), unseen = unseen.toLong()) }
+            var why: Throwable? = null
+            val refused = uids.filter { uid -> runCatching { call(uid) }.onFailure { why = why ?: it }.isFailure }.toSet()
+            if (refused.isEmpty()) { live.emit(MailEvent.Confirmed(op, if (uids.size == 1) done else "$done: ${plural(uids.size)}")); return@launch }
+            val back = kept.filter { it.uid in refused }
+            runCatching { cache.addHeaders(mailbox, back) }
+            val unseenBack = if (kept.isEmpty()) unseen.toLong() else back.count { !it.flags.seen }.toLong()
+            runCatching { cache.adjustCounts(mailbox, messages = refused.size.toLong(), unseen = unseenBack) }
+            if (to != null) runCatching { cache.adjustCounts(to, messages = -refused.size.toLong(), unseen = -unseenBack) }
+            live.emit(MailEvent.RolledBack(op, refused, "Could not do it for ${plural(refused.size)}: ${why?.userMessage()}"))
+        }
+        return op
+    }
 
     /** Plain text out, JSON (`mail-send`). */
     suspend fun send(request: SendMailRequest): SendMailResult = apiCall { client.api.mailSend(request) }
@@ -148,6 +210,8 @@ class MailRepository(private val client: HearthClient, private val index: () -> 
 
         /** "a@x, b@y" -> ["a@x", "b@y"]; the API refuses what is not an address with its own words. */
         fun splitAddresses(s: String): List<String> = s.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+        fun plural(n: Int) = if (n == 1) "1 message" else "$n messages"
 
         fun isNotFound(e: Throwable) = e is ApiError && e.isNotFound
     }
