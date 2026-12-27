@@ -26,12 +26,11 @@ import androidx.navigation.compose.rememberNavController
 import hearth.android.app.home.HomeScreen
 import hearth.android.app.onboarding.ConnectScreen
 import hearth.android.app.onboarding.OnboardingScreen
-import hearth.android.core.auth.AuthState
 import hearth.android.core.ui.HearthTheme
 import hearth.android.core.ui.Skin
 
-/** A message a notification asked to open. */
-data class OpenMessage(val mailbox: String, val uid: Long)
+/** A message a notification asked to open, of the account [baseDomain]. */
+data class OpenMessage(val baseDomain: String, val mailbox: String, val uid: Long)
 
 /** A FragmentActivity for BiometricPrompt's sake; Compose does not mind. */
 class MainActivity : FragmentActivity() {
@@ -64,14 +63,14 @@ class MainActivity : FragmentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
             HearthTheme(accent = Skin.parseAccent(BuildConfig.HEARTH_ACCENT), darkTheme = dark) {
-                val auth by graph.authState.collectAsStateWithLifecycle()
+                val active by graph.active.collectAsStateWithLifecycle()
                 val locked by graph.lock.locked.collectAsStateWithLifecycle()
                 val link by pendingLink
                 val open by pendingOpen
                 val problem by lockProblem
                 Box {
-                    AppRoot(graph, auth, link, open, onLinkTaken = { pendingLink.value = null }, onOpenTaken = { pendingOpen.value = null }, openUri = { uri, mime -> openUri(uri, mime) })
-                    if (locked && auth is AuthState.SignedIn) LockScreen(graph.appName, (auth as AuthState.SignedIn).session.baseDomain, onUnlock = { unlock() }, problem = problem)
+                    AppRoot(graph, active, link, open, onLinkTaken = { pendingLink.value = null }, onOpenTaken = { pendingOpen.value = null }, openUri = { uri, mime -> openUri(uri, mime) })
+                    if (locked && active != null) LockScreen(graph.appName, active!!.baseDomain, onUnlock = { unlock() }, problem = problem)
                 }
             }
         }
@@ -94,18 +93,26 @@ class MainActivity : FragmentActivity() {
         takeOpen(intent)
     }
 
+    /** A notification was tapped: its account comes to the screen (a 0.3.x notification names none: the active one), then the message. */
     private fun takeOpen(intent: Intent?) {
+        val graph = HearthApp.graph(this)
+        if (intent?.action == ACTION_OPEN_ACCOUNT) { intent.getStringExtra(EXTRA_OPEN_ACCOUNT)?.let { graph.switchTo(it) }; return }
         if (intent?.action != ACTION_OPEN_MESSAGE) return
+        val account = intent.getStringExtra(EXTRA_OPEN_ACCOUNT)?.takeIf { graph.account(it) != null } ?: graph.active.value?.baseDomain ?: return
         val mailbox = intent.getStringExtra(EXTRA_OPEN_MAILBOX) ?: return
         val uid = intent.getLongExtra(EXTRA_OPEN_UID, 0L).takeIf { it > 0 } ?: return
-        HearthApp.graph(this).notifier.dismiss(mailbox, uid)
-        pendingOpen.value = OpenMessage(mailbox, uid)
+        graph.notifier.dismiss(account, mailbox, uid)
+        graph.switchTo(account)
+        pendingOpen.value = OpenMessage(account, mailbox, uid)
     }
 
+    /** A connect link: the onboarding takes it; with accounts attached it attaches another (or shows the one already attached). */
     private fun takeLink(intent: Intent?) {
         val target = ConnectLink.parse(intent?.dataString) ?: return
-        if (HearthApp.graph(this).sessions.isSignedIn) {
-            Toast.makeText(this, "Already signed in to ${HearthApp.graph(this).sessions.session?.baseDomain}. Sign out first to connect ${target.baseDomain}.", Toast.LENGTH_LONG).show()
+        val graph = HearthApp.graph(this)
+        if (graph.account(target.baseDomain) != null) {
+            graph.switchTo(target.baseDomain)
+            Toast.makeText(this, "${target.baseDomain} is attached already.", Toast.LENGTH_LONG).show()
             return
         }
         pendingLink.value = target
@@ -118,16 +125,21 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val ACTION_OPEN_MESSAGE = "hearth.android.app.OPEN_MESSAGE"
+        const val ACTION_OPEN_ACCOUNT = "hearth.android.app.OPEN_ACCOUNT"
+        const val EXTRA_OPEN_ACCOUNT = "hearth.open_account"
         const val EXTRA_OPEN_MAILBOX = "hearth.open_mailbox"
         const val EXTRA_OPEN_UID = "hearth.open_uid"
     }
 }
 
 @Composable
-private fun AppRoot(graph: HearthGraph, auth: AuthState, link: ConnectTarget?, open: OpenMessage?, onLinkTaken: () -> Unit, onOpenTaken: () -> Unit, openUri: (String, String?) -> Unit) {
-    when (auth) {
-        is AuthState.SignedIn -> HomeScreen(graph, auth.session, openUri = openUri, open = open, onOpenTaken = onOpenTaken)
-        AuthState.SignedOut -> {
+private fun AppRoot(graph: HearthGraph, active: AccountGraph?, link: ConnectTarget?, open: OpenMessage?, onLinkTaken: () -> Unit, onOpenTaken: () -> Unit, openUri: (String, String?) -> Unit) {
+    when (active) {
+        // a switch of account starts the tabs afresh: every screen and view model is the new account's
+        is AccountGraph -> androidx.compose.runtime.key(active.baseDomain) {
+            HomeScreen(graph, active, openUri = openUri, open = open?.takeIf { it.baseDomain == active.baseDomain }, onOpenTaken = onOpenTaken, link = link, onLinkTaken = onLinkTaken)
+        }
+        null -> {
             val nav = rememberNavController()
             NavHost(nav, startDestination = if (link != null) "connect/${link.baseDomain}?u=${Uri.encode(link.email ?: "")}" else "onboarding") {
                 composable("onboarding") {

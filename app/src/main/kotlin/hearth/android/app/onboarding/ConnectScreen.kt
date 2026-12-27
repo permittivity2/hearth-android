@@ -118,7 +118,7 @@ class ConnectViewModel(private val graph: HearthGraph, private val target: Conne
 }
 
 @Composable
-fun ConnectScreen(graph: HearthGraph, target: ConnectTarget, onBack: () -> Unit) {
+fun ConnectScreen(graph: HearthGraph, target: ConnectTarget, onBack: () -> Unit, onDone: () -> Unit = {}) {
     val vm: ConnectViewModel = viewModel(key = "connect/${target.baseDomain}", factory = viewModelFactory { initializer { ConnectViewModel(graph, target) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -156,6 +156,7 @@ fun ConnectScreen(graph: HearthGraph, target: ConnectTarget, onBack: () -> Unit)
     // the sign-in page opens by itself once the suite is known; the button stays for a second try
     LaunchedEffect(state) {
         val s = state
+        if (s is ConnectState.Done) onDone()
         if (s is ConnectState.Ready && !vm.opened) {
             vm.opened = true
             launcher.launch(flow.authorizationIntent(vm.suite, s.discovered.oauth, s.clientId, graph.redirectUri, target.email))

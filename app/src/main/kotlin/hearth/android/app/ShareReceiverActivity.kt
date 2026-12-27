@@ -55,7 +55,7 @@ class ShareReceiverActivity : ComponentActivity() {
             val look by HearthApp.graph(this).settings.state.collectAsState()
             HearthTheme(accent = Skin.parseAccent(BuildConfig.HEARTH_ACCENT), darkTheme = look.theme.isDark(androidx.compose.foundation.isSystemInDarkTheme())) {
                 when {
-                    !graph.sessions.isSignedIn -> Message("Sign in to ${graph.appName} first, then share again.")
+                    !graph.isSignedIn -> Message("Sign in to ${graph.appName} first, then share again.")
                     sharedText != null -> SaveAsNote(sharedText, sharedSubject)
                     uris.isEmpty() -> Message("Nothing to upload: the share carried no file.")
                     progress != null -> Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {

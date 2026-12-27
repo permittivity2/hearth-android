@@ -15,21 +15,26 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import hearth.android.app.HearthApp
 import hearth.android.core.api.UploadPart
-import hearth.android.feature.mail.MailPoller
+import hearth.android.feature.mail.PollAll
+import hearth.android.feature.mail.PolledAccount
 import hearth.android.feature.mail.OutboxAttachment
 import hearth.android.feature.mail.OutboxSender
 import java.util.concurrent.TimeUnit
 
-/** Sends what the outbox holds; retries with a backoff while the network or the suite is away. */
+/** Sends what every attached account's outbox holds, each through its own suite; retries with a backoff while one is away. */
 class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val graph = HearthApp.graph(applicationContext)
-        if (!graph.sessions.isSignedIn) return Result.success()
         val resolver = applicationContext.contentResolver
-        val sender = OutboxSender(graph.mail) { a -> openAttachment(resolver, a) }
-        val run = runCatching { sender.drain() }.getOrElse { e -> Log.w("Hearth", "outbox run failed: ${e.message}"); return Result.retry() }
-        Log.i("Hearth", "outbox: sent ${run.sent}, failed ${run.failed}, waiting ${run.waiting}")
-        return if (run.shouldRetry) Result.retry() else Result.success()
+        var retry = false
+        for (account in graph.accounts.value) {
+            if (!account.sessions.isSignedIn) continue
+            val sender = OutboxSender(account.mail) { a -> openAttachment(resolver, a) }
+            val run = runCatching { sender.drain() }.getOrElse { e -> Log.w("Hearth", "outbox run failed for ${account.baseDomain}: ${e.message}"); retry = true; continue }
+            Log.i("Hearth", "outbox ${account.baseDomain}: sent ${run.sent}, failed ${run.failed}, waiting ${run.waiting}")
+            if (run.shouldRetry) retry = true
+        }
+        return if (retry) Result.retry() else Result.success()
     }
 
     companion object {
@@ -41,16 +46,25 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     }
 }
 
-/** Looks for new mail and raises the notifications. */
+/** Looks for new mail in every attached account and raises the notifications, each naming its account. */
 class MailPollWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val graph = HearthApp.graph(applicationContext)
-        if (!graph.sessions.isSignedIn) return Result.success()
-        if (graph.index.value.abilities.isEmpty()) runCatching { graph.loadIndex() }.onFailure { return Result.retry() }
-        val outcome = runCatching { MailPoller(graph.mail).poll() }.getOrElse { e -> Log.w("Hearth", "poll failed: ${e.message}"); return Result.retry() }
-        Log.i("Hearth", "poll (${outcome.how}): ${outcome.newMessages.size} new" + if (outcome.firstRun) ", first run" else "")
-        if (graph.settings.current.notifyNewMail) graph.notifier.notify(outcome.newMessages)
-        return Result.success()
+        val accounts = graph.accounts.value.filter { it.sessions.isSignedIn }
+        if (accounts.isEmpty()) return Result.success()
+        val byKey = accounts.associateBy { it.baseDomain }
+        val targets = accounts.mapNotNull { a -> runCatching { PolledAccount(a.baseDomain, a.address.value, a.mail) }.getOrNull() }
+        val results = PollAll.run(targets) { t ->
+            val a = byKey.getValue(t.key)
+            if (a.index.value.abilities.isEmpty() && !a.restoreIndex()) a.loadIndex()
+        }
+        for (r in results) {
+            r.error?.let { e -> Log.w("Hearth", "poll ${r.account.key} failed: ${e.message}"); continue }
+            val o = r.outcome ?: continue
+            Log.i("Hearth", "poll ${r.account.key} (${o.how}): ${o.newMessages.size} new" + if (o.firstRun) ", first run" else "")
+            if (graph.settings.current.notifyNewMail) graph.notifier.notify(r.account.key, byKey[r.account.key]?.address?.value ?: r.account.address, o.newMessages)
+        }
+        return if (PollAll.shouldRetry(results)) Result.retry() else Result.success()
     }
 }
 
