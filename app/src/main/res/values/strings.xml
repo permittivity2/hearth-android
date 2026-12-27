@@ -1,4 +1,4 @@
 <resources>
     <!-- app_name comes from gradle.properties (hearth.appName) as a resValue -->
-    <string name="share_target_label">Send to drive</string>
+    <string name="share_target_label">Save to drive or notes</string>
 </resources>

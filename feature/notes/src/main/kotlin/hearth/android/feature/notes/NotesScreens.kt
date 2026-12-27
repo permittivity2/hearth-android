@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -128,6 +129,7 @@ fun NoteScreen(repo: NotesRepository, id: Long?, onBack: () -> Unit) {
     var seeded by rememberSaveable { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(state.note) { val n = state.note; if (n != null && !seeded && (id == null || n.noteId != 0L)) { title = n.title ?: ""; body = n.body ?: ""; seeded = true } }
     LaunchedEffect(state.saved) { if (state.saved) { snackbar.showSnackbar("Saved"); vm.savedShown(); editing = false; if (id == null) onBack() } }
@@ -143,6 +145,7 @@ fun NoteScreen(repo: NotesRepository, id: Long?, onBack: () -> Unit) {
                         if (state.saving) CircularProgressIndicator(Modifier.size(24.dp).padding(end = 8.dp), strokeWidth = 2.dp)
                         else IconButton(onClick = { vm.save(title, body) }, enabled = title.isNotBlank() || body.isNotBlank()) { Icon(Icons.Default.Check, "Save") }
                     } else {
+                        state.note?.takeIf { id != null }?.let { n -> IconButton(onClick = { hearth.android.core.ui.shareText(context, NoteShare.text(n), subject = NoteShare.subject(n), title = "Share the note") }) { Icon(Icons.Default.Share, "Share") } }
                         IconButton(onClick = { editing = true }) { Icon(Icons.Default.Edit, "Edit") }
                         if (id != null) IconButton(onClick = { confirmTrash = true }) { Icon(Icons.Default.Delete, "Trash") }
                     }

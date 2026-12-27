@@ -98,7 +98,7 @@ class DriveViewModel(private val repo: DriveRepository, private val downloader: 
     fun rename(item: DriveItem, name: String) = act(item.id) { repo.rename(item.id, name).also { r -> notice(r.notice ?: "Renamed to $name.") }; refresh() }
     fun trash(item: DriveItem) = act(item.id) { repo.trash(_state.value.folderId, item.id).also { r -> notice(r.notice ?: "${item.name} moved to the trash.") }; refresh() }
 
-    fun shareLink(item: DriveItem, onLink: (String) -> Unit) = act(item.id) { val url = repo.shareLink(item.id); onLink(url); notice("Link copied: good for 7 days.") }
+    fun shareLink(item: DriveItem, done: String = "Link copied: good for 7 days.", onLink: (String) -> Unit) = act(item.id) { val url = repo.shareLink(item.id); onLink(url); notice(done) }
 
     fun download(item: DriveItem, onSaved: (SavedFile) -> Unit) = act(item.id) {
         val f = repo.download(item, downloader)

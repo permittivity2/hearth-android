@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
@@ -91,8 +92,8 @@ fun iconFor(item: DriveItem): ImageVector = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriString: String, mime: String?) -> Unit, onQuickView: ((DriveItem) -> Unit)? = null, modifier: Modifier = Modifier) {
-    val vm: DriveViewModel = viewModel(factory = viewModelFactory { initializer { DriveViewModel(repo, downloader) } })
+fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriString: String, mime: String?) -> Unit, onQuickView: ((DriveItem) -> Unit)? = null, modifier: Modifier = Modifier, startAt: Crumb? = null) {
+    val vm: DriveViewModel = viewModel(key = "drive/${startAt?.id ?: "top"}", factory = viewModelFactory { initializer { DriveViewModel(repo, downloader, startAt) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
@@ -152,7 +153,8 @@ fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriS
                                 }
                             },
                             onDownload = { vm.download(item) { f -> onOpenFile(f.uri, f.mimeType) } },
-                            onShare = { vm.shareLink(item) { url -> clipboard.setText(AnnotatedString(url)) } },
+                            onShare = { vm.shareLink(item, "Link made: good for 7 days.") { url -> hearth.android.core.ui.shareText(context, url, subject = item.name, title = "Share a link to ${item.name}") } },
+                            onCopyLink = { vm.shareLink(item, "Link copied: good for 7 days.") { url -> clipboard.setText(AnnotatedString(url)) } },
                             onRename = { renaming = item },
                             onTrash = { trashing = item })
                     }
@@ -182,7 +184,7 @@ fun Crumbs(crumbs: List<Crumb>, onJump: (Int) -> Unit) {
 }
 
 @Composable
-fun DriveRow(item: DriveItem, busy: Boolean, onClick: () -> Unit, onDownload: () -> Unit, onShare: () -> Unit, onRename: () -> Unit, onTrash: () -> Unit) {
+fun DriveRow(item: DriveItem, busy: Boolean, onClick: () -> Unit, onDownload: () -> Unit, onShare: () -> Unit, onRename: () -> Unit, onTrash: () -> Unit, onCopyLink: (() -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onClick)) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -198,7 +200,8 @@ fun DriveRow(item: DriveItem, busy: Boolean, onClick: () -> Unit, onDownload: ()
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (!item.isDir) DropdownMenuItem(text = { Text("Download") }, leadingIcon = { Icon(Icons.Default.Download, null) }, onClick = { menu = false; onDownload() })
-                    DropdownMenuItem(text = { Text("Copy share link") }, leadingIcon = { Icon(Icons.Default.Link, null) }, onClick = { menu = false; onShare() })
+                    DropdownMenuItem(text = { Text("Share link") }, leadingIcon = { Icon(Icons.Default.Share, null) }, onClick = { menu = false; onShare() })
+                    if (onCopyLink != null) DropdownMenuItem(text = { Text("Copy share link") }, leadingIcon = { Icon(Icons.Default.Link, null) }, onClick = { menu = false; onCopyLink() })
                     DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) }, onClick = { menu = false; onRename() })
                     DropdownMenuItem(text = { Text("Move to trash") }, leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onTrash() })
                 }
