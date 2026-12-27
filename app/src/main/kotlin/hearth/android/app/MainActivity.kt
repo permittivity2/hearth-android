@@ -55,7 +55,15 @@ class MainActivity : FragmentActivity() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(foregroundWatch)
         graph.lock.onForeground()
         setContent {
-            HearthTheme(accent = Skin.parseAccent(BuildConfig.HEARTH_ACCENT)) {
+            val look by HearthApp.graph(this).settings.state.collectAsState()
+            val dark = look.theme.isDark(androidx.compose.foundation.isSystemInDarkTheme())
+            // the status and navigation bars' icons follow the chosen look, not only the phone's
+            androidx.compose.runtime.LaunchedEffect(dark) {
+                val t = android.graphics.Color.TRANSPARENT
+                val style = if (dark) androidx.activity.SystemBarStyle.dark(t) else androidx.activity.SystemBarStyle.light(t, t)
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            HearthTheme(accent = Skin.parseAccent(BuildConfig.HEARTH_ACCENT), darkTheme = dark) {
                 val auth by graph.authState.collectAsStateWithLifecycle()
                 val locked by graph.lock.locked.collectAsStateWithLifecycle()
                 val link by pendingLink

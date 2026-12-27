@@ -45,6 +45,8 @@ import hearth.android.core.ui.ConfirmDialog
 import hearth.android.core.ui.KeyValueRow
 import hearth.android.core.ui.ListRow
 import hearth.android.core.ui.SectionLabel
+import hearth.android.app.ThemeChoice
+import androidx.compose.ui.platform.testTag
 import hearth.android.core.ui.formatBytes
 import kotlinx.coroutines.launch
 
@@ -74,6 +76,14 @@ fun SettingsScreen(graph: HearthGraph, onAbout: () -> Unit) {
             account?.usage?.get("drive")?.bytes?.let { KeyValueRow("Drive", formatBytes(it) + (account?.limits?.get("drive")?.limitMb?.let { l -> " of ${formatBytes(l * 1024 * 1024)}" } ?: "")) }
             index.hearthd?.let { KeyValueRow("hearthd", it) }
             KeyValueRow("This app may", session?.tokens?.scope?.replace("offline_access", "stay connected") ?: "")
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+            SectionLabel("Look")
+            var themeMenu by remember { mutableStateOf(false) }
+            Box { ListRow("Theme: ${settings.theme.label}", subtitle = "Dark, Light, or as the phone is set.", modifier = Modifier.clickable { themeMenu = true }.testTag("theme-row"))
+                DropdownMenu(expanded = themeMenu, onDismissRequest = { themeMenu = false }) {
+                    ThemeChoice.entries.forEach { t -> DropdownMenuItem(text = { Text(t.label) }, onClick = { themeMenu = false; graph.settings.update { it.copy(theme = t) } }) }
+                } }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
             SectionLabel("Checking for new mail")

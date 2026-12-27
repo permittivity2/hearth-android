@@ -14,10 +14,27 @@ data class Settings(
     val lockEnabled: Boolean = true,
     /** Seconds in the background before the app asks for the unlock again. */
     val lockAfterSeconds: Int = 300,
+    /** Dark, Light, or whatever the phone is set to (the default). */
+    val theme: ThemeChoice = ThemeChoice.SYSTEM,
 ) {
     companion object {
         val POLL_CHOICES = listOf(0, 15, 30, 60, 180)
         fun pollLabel(minutes: Int): String = when (minutes) { 0 -> "Off"; 60 -> "Every hour"; 180 -> "Every 3 hours"; else -> "Every $minutes minutes" }
+    }
+}
+
+/** The look: the phone's own setting by default, or always dark, or always light. Stored by [key]. */
+enum class ThemeChoice(val key: String, val label: String) {
+    SYSTEM("system", "As the phone is set"),
+    DARK("dark", "Dark"),
+    LIGHT("light", "Light");
+
+    /** Dark or not, given whether the phone itself is dark now. */
+    fun isDark(systemDark: Boolean): Boolean = when (this) { SYSTEM -> systemDark; DARK -> true; LIGHT -> false }
+
+    companion object {
+        /** An unknown or missing value is SYSTEM. */
+        fun of(key: String?): ThemeChoice = entries.firstOrNull { it.key == key } ?: SYSTEM
     }
 }
 
@@ -31,11 +48,12 @@ class AppSettings(private val prefs: SharedPreferences) {
         notifyNewMail = prefs.getBoolean(NOTIFY, true),
         lockEnabled = prefs.getBoolean(LOCK, true),
         lockAfterSeconds = prefs.getInt(LOCK_AFTER, 300),
+        theme = ThemeChoice.of(prefs.getString(THEME, null)),
     )
 
     fun update(change: (Settings) -> Settings) {
         val s = change(_state.value)
-        prefs.edit().putInt(POLL, s.pollMinutes).putBoolean(NOTIFY, s.notifyNewMail).putBoolean(LOCK, s.lockEnabled).putInt(LOCK_AFTER, s.lockAfterSeconds).apply()
+        prefs.edit().putInt(POLL, s.pollMinutes).putBoolean(NOTIFY, s.notifyNewMail).putBoolean(LOCK, s.lockEnabled).putInt(LOCK_AFTER, s.lockAfterSeconds).putString(THEME, s.theme.key).apply()
         _state.value = s
     }
 
@@ -44,5 +62,6 @@ class AppSettings(private val prefs: SharedPreferences) {
         const val NOTIFY = "notify_new_mail"
         const val LOCK = "lock_enabled"
         const val LOCK_AFTER = "lock_after_seconds"
+        const val THEME = "theme"
     }
 }

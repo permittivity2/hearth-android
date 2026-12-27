@@ -17,6 +17,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,7 +48,8 @@ class ShareReceiverActivity : ComponentActivity() {
             else -> emptyList()
         }
         setContent {
-            HearthTheme(accent = Skin.parseAccent(BuildConfig.HEARTH_ACCENT)) {
+            val look by HearthApp.graph(this).settings.state.collectAsState()
+            HearthTheme(accent = Skin.parseAccent(BuildConfig.HEARTH_ACCENT), darkTheme = look.theme.isDark(androidx.compose.foundation.isSystemInDarkTheme())) {
                 when {
                     !graph.sessions.isSignedIn -> Message("Sign in to ${graph.appName} first, then share again.")
                     uris.isEmpty() -> Message("Nothing to upload: the share carried no file.")
