@@ -23,8 +23,8 @@ abstract class HearthDatabase : RoomDatabase() {
     companion object {
         const val NAME = "hearth-cache.db"
 
-        fun open(context: Context): HearthDatabase =
-            Room.databaseBuilder(context.applicationContext, HearthDatabase::class.java, NAME)
+        fun open(context: Context, name: String = NAME): HearthDatabase =
+            Room.databaseBuilder(context.applicationContext, HearthDatabase::class.java, name)
                 // the cache is a copy of the suite's answers: a schema change throws it away and refetches
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
@@ -33,8 +33,8 @@ abstract class HearthDatabase : RoomDatabase() {
     }
 }
 
-/** The cache as the repositories see it: the DAOs, the stamps, and one `clear()` for a sign-out. */
-class HearthCache(val db: HearthDatabase, private val context: Context? = null) {
+/** One account's cache (one database file per attached account) as the repositories see it: the DAOs, the stamps, and one `clear()` for a sign-out. */
+class HearthCache(val db: HearthDatabase, private val context: Context? = null, val name: String = HearthDatabase.NAME) {
     val stamps: StampDao get() = db.stamps()
     val mail: MailDao get() = db.mail()
     val notes: NotesDao get() = db.notes()
@@ -48,15 +48,21 @@ class HearthCache(val db: HearthDatabase, private val context: Context? = null) 
     /** Everything of the signed-out session goes, the outbox too (its messages were that person's). */
     suspend fun clear() = withContext(Dispatchers.IO) { db.clearAllTables() }
 
+    /** A detached account: the database closed and its file gone (the -wal and -shm with it). */
+    fun delete() {
+        runCatching { db.close() }
+        context?.deleteDatabase(name)
+    }
+
     /** The database file's size on disk, for Settings; 0 when in memory. */
     fun sizeBytes(): Long {
         val c = context ?: return 0
-        val f = c.getDatabasePath(HearthDatabase.NAME)
+        val f = c.getDatabasePath(name)
         return listOf(f, java.io.File(f.path + "-wal"), java.io.File(f.path + "-shm")).sumOf { if (it.exists()) it.length() else 0L }
     }
 
     companion object {
-        fun open(context: Context): HearthCache = HearthCache(HearthDatabase.open(context), context.applicationContext)
+        fun open(context: Context, name: String = HearthDatabase.NAME): HearthCache = HearthCache(HearthDatabase.open(context, name), context.applicationContext, name)
         fun inMemory(context: Context): HearthCache = HearthCache(HearthDatabase.inMemory(context))
 
         fun mailKey(mailbox: String) = "mail:$mailbox"

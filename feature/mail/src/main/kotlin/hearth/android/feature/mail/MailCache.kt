@@ -67,6 +67,10 @@ interface MailCache {
     /** Moves a folder's counts by what the phone just did; the suite's next answer replaces them. */
     suspend fun adjustCounts(mailbox: String, messages: Long = 0, unseen: Long = 0)
     suspend fun newestUid(mailbox: String): Long?
+    /** The counts the poll learnt for a folder already on the phone. */
+    suspend fun setCounts(mailbox: String, messages: Long, unseen: Long)
+    /** A folder's unread count as it changes (null until the folder is on the phone): the account switcher shows it. */
+    fun unseenWatch(mailbox: String = "INBOX"): Flow<Long?>
 
     suspend fun outboxAdd(item: OutboxItem): Long
     suspend fun outboxAll(): List<OutboxItem>
@@ -103,6 +107,8 @@ class RoomMailCache(private val cache: HearthCache) : MailCache {
     override suspend fun remove(mailbox: String, uid: Long) = cache.mail.remove(mailbox, uid)
     override suspend fun adjustCounts(mailbox: String, messages: Long, unseen: Long) = cache.mail.adjustCounts(mailbox, messages, unseen)
     override suspend fun newestUid(mailbox: String): Long? = cache.mail.newestUid(mailbox)
+    override suspend fun setCounts(mailbox: String, messages: Long, unseen: Long) { cache.mail.setCounts(mailbox, messages, unseen) }
+    override fun unseenWatch(mailbox: String): Flow<Long?> = cache.mail.watchUnseen(mailbox)
 
     override suspend fun outboxAdd(item: OutboxItem): Long = cache.outbox.insert(item.toEntity())
     override suspend fun outboxAll(): List<OutboxItem> = cache.outbox.all().map { it.toItem() }
@@ -133,7 +139,10 @@ class RoomMailCache(private val cache: HearthCache) : MailCache {
 
 /** Everything in memory: tests, previews. */
 class InMemoryMailCache(private val clock: () -> Long = { System.currentTimeMillis() }) : MailCache {
-    private var boxes: CachedList<Mailbox>? = null
+    private val boxesFlow = MutableStateFlow<CachedList<Mailbox>?>(null)
+    private var boxes: CachedList<Mailbox>?
+        get() = boxesFlow.value
+        set(v) { boxesFlow.value = v }
     private val pages = mutableMapOf<String, CachedList<MailHeader>>()
     private val outbox = MutableStateFlow<List<OutboxItem>>(emptyList())
     private var nextId = 1L
@@ -154,6 +163,11 @@ class InMemoryMailCache(private val clock: () -> Long = { System.currentTimeMill
     }
     override suspend fun remove(mailbox: String, uid: Long) { pages[mailbox]?.let { old -> pages[mailbox] = old.copy(items = old.items.filterNot { it.uid == uid }) } }
     override suspend fun newestUid(mailbox: String): Long? = pages[mailbox]?.items?.maxOfOrNull { it.uid }
+    override suspend fun setCounts(mailbox: String, messages: Long, unseen: Long) {
+        val old = boxes ?: return
+        boxes = old.copy(items = old.items.map { b -> if (b.name == mailbox) b.copy(messages = messages, unseen = unseen) else b })
+    }
+    override fun unseenWatch(mailbox: String): Flow<Long?> = boxesFlow.map { l -> l?.items?.firstOrNull { it.name == mailbox }?.unseen }
     override suspend fun adjustCounts(mailbox: String, messages: Long, unseen: Long) {
         val old = boxes ?: return
         boxes = old.copy(items = old.items.map { b -> if (b.name == mailbox) b.copy(messages = (b.messages + messages).coerceAtLeast(0), unseen = (b.unseen + unseen).coerceAtLeast(0)) else b })

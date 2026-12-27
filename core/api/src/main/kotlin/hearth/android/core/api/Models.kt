@@ -275,8 +275,9 @@ data class MailChange(
 @Serializable
 data class MailboxChanges(
     val name: String,
-    val total: Long = 0,
-    val unseen: Long = 0,
+    /** The folder's counts now; null when the answer left them out. */
+    val total: Long? = null,
+    val unseen: Long? = null,
     val uidvalidity: Long? = null,
     val uidnext: Long? = null,
     val changed: List<MailChange> = emptyList(),

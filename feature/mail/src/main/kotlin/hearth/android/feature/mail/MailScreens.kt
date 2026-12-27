@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -128,7 +129,8 @@ import hearth.android.core.ui.formatStampLong
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) -> Unit, onCompose: () -> Unit, onOutbox: () -> Unit = {}, modifier: Modifier = Modifier) {
+fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) -> Unit, onCompose: () -> Unit, onOutbox: () -> Unit = {}, modifier: Modifier = Modifier,
+                   accountControl: (@Composable (Modifier) -> Unit)? = null) {
     val vm: MailListViewModel = viewModel(factory = viewModelFactory { initializer { MailListViewModel(repo) } })
     val state by vm.state.collectAsStateWithLifecycle()
     var showFolders by rememberSaveable { mutableStateOf(false) }
@@ -165,9 +167,12 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { vm.search(query) }),
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search))
                     } else {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { showFolders = true }) {
-                            Text(state.mailbox, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            state.current?.takeIf { it.unseen > 0 }?.let { Spacer(Modifier.width(8.dp)); Badge { Text(it.unseen.toString()) } }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.widthIn(max = if (accountControl != null) 150.dp else androidx.compose.ui.unit.Dp.Unspecified).clickable { showFolders = true }) {
+                                Text(state.mailbox, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                state.current?.takeIf { it.unseen > 0 }?.let { Spacer(Modifier.width(8.dp)); Badge { Text(it.unseen.toString()) } }
+                            }
+                            if (accountControl != null) { Spacer(Modifier.width(10.dp)); accountControl(Modifier.weight(1f)) }
                         }
                     }
                 },

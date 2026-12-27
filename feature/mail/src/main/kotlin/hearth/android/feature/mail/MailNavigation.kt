@@ -41,9 +41,11 @@ fun NavGraphBuilder.mailGraph(
     driveFilePickerRoute: String? = null,
     /** Opens an image or PDF attachment in the app's quick view; null: every attachment is saved. */
     onViewAttachment: ((mailbox: String, uid: Long, attachment: MailAttachment) -> Unit)? = null,
+    /** The app's account switcher, shown right of the folder's name in the list's bar; null: none. */
+    accountControl: (@androidx.compose.runtime.Composable (androidx.compose.ui.Modifier) -> Unit)? = null,
 ) {
     composable(MailRoutes.LIST) {
-        MailListScreen(repo, onOpen = { mailbox, uid -> nav.navigate(MailRoutes.message(mailbox, uid)) }, onCompose = { nav.navigate(MailRoutes.compose()) }, onOutbox = { nav.navigate(MailRoutes.OUTBOX) })
+        MailListScreen(repo, onOpen = { mailbox, uid -> nav.navigate(MailRoutes.message(mailbox, uid)) }, onCompose = { nav.navigate(MailRoutes.compose()) }, onOutbox = { nav.navigate(MailRoutes.OUTBOX) }, accountControl = accountControl)
     }
     composable(MailRoutes.OUTBOX) { OutboxScreen(repo, onBack = { nav.popBackStack() }, enqueueSend = enqueueSend) }
     composable(MailRoutes.MESSAGE, arguments = listOf(navArgument("mailbox") { type = NavType.StringType }, navArgument("uid") { type = NavType.LongType })) { entry ->

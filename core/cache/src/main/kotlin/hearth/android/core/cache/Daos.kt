@@ -19,6 +19,10 @@ interface StampDao {
 @Dao
 interface MailDao {
     @Query("SELECT * FROM mailboxes ORDER BY position") suspend fun mailboxes(): List<MailboxEntity>
+    /** A folder's unread count as it changes (null: the folder is not on the phone yet). */
+    @Query("SELECT unseen FROM mailboxes WHERE name = :mailbox") fun watchUnseen(mailbox: String): Flow<Long?>
+    /** The counts the poll learnt (`mail-changes` answers them per folder). */
+    @Query("UPDATE mailboxes SET messages = :messages, unseen = :unseen WHERE name = :mailbox") suspend fun setCounts(mailbox: String, messages: Long, unseen: Long): Int
     @Query("DELETE FROM mailboxes") suspend fun clearMailboxes()
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertMailboxes(rows: List<MailboxEntity>)
 

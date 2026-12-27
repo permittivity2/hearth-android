@@ -30,6 +30,9 @@ class MailPoller(private val repo: MailRepository, private val fallbackLimit: In
             val validityChanged = state?.uidvalidity != null && box.uidvalidity != null && state.uidvalidity != box.uidvalidity
             val lastUid = if (validityChanged) 0L else state?.lastUid ?: 0L
             val present = box.changed.filterNot { it.gone }
+            // the counts feed the account switcher's unread numbers for accounts not on the screen
+            val total = box.total; val unseen = box.unseen
+            if (total != null && unseen != null) runCatching { repo.cache.setCounts(box.name, total, unseen) }
             repo.cache.addHeaders(box.name, present.map { it.asHeader() })
             box.changed.filter { it.gone }.forEach { repo.cache.remove(box.name, it.uid) }
             if (state != null && !validityChanged) found += present.filter { it.uid > lastUid && !it.isSeen }.map { NewMessage(box.name, it.asHeader()) }
