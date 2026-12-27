@@ -9,7 +9,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** The app's sign-in state: nobody, or one session of one suite. */
+/** One account's sign-in state: nobody, or its session. */
 sealed interface AuthState {
     data object SignedOut : AuthState
     data class SignedIn(val session: StoredSession) : AuthState {
@@ -18,33 +18,51 @@ sealed interface AuthState {
 }
 
 /**
- * Holds the session, hands the API client its bearer token and refreshes it: ahead of expiry when asked, and after
- * a 401 through the OkHttp authenticator (single flight -- a second caller waits and gets the first's answer; a
- * token already replaced is not refreshed again). A refresh the login refuses (`invalid_grant`) signs the app out:
- * the person disconnected it on the account page, or the refresh token aged out.
+ * Holds one account's session, hands the API client its bearer token and refreshes it: ahead of expiry when asked, and
+ * after a 401 through the OkHttp authenticator (single flight -- a second caller waits and gets the first's answer; a
+ * token already replaced is not refreshed again). A refresh the login refuses (`invalid_grant`) signs that account
+ * out: the person disconnected the app on the account page, or the refresh token aged out; [onSignedOut] tells the app.
+ *
+ * One manager per attached account ([baseDomain]); without one it takes the store's active account, or the first
+ * session it is given.
  */
 class SessionManager(
     private val store: TokenStore,
     private val tokenEndpoint: TokenEndpoint,
+    baseDomain: String? = null,
+    private val onSignedOut: (String) -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() / 1000 },
 ) : AccessTokenProvider {
-    private val _state = MutableStateFlow<AuthState>(store.session()?.let { AuthState.SignedIn(it) } ?: AuthState.SignedOut)
+    private var domain: String? = baseDomain ?: store.session()?.baseDomain
+    private val _state = MutableStateFlow<AuthState>(domain?.let { store.session(it) }?.let { AuthState.SignedIn(it) } ?: AuthState.SignedOut)
     val state: StateFlow<AuthState> = _state.asStateFlow()
     private val refreshLock = Mutex()
 
     val session: StoredSession? get() = (_state.value as? AuthState.SignedIn)?.session
     val isSignedIn: Boolean get() = _state.value is AuthState.SignedIn
+    val baseDomain: String? get() = domain
 
     fun signIn(session: StoredSession) {
+        domain = session.baseDomain
         store.saveSession(session)
         store.saveClientId(session.baseDomain, session.clientId)
         _state.value = AuthState.SignedIn(session)
     }
 
+    /** A change to the stored session that is not a sign-in (the address learnt from the suite). */
+    fun update(change: (StoredSession) -> StoredSession) {
+        val s = session ?: return
+        val updated = change(s)
+        store.saveSession(updated)
+        _state.value = AuthState.SignedIn(updated)
+    }
+
     /** Forgets the session here; [revokeAndSignOut] also tells the suite. */
     fun forget() {
-        store.clearSession()
+        val d = domain
+        if (d != null) store.removeSession(d)
         _state.value = AuthState.SignedOut
+        if (d != null) onSignedOut(d)
     }
 
     /** Revokes the app's tokens at the suite's login (RFC 7009, best effort) and forgets them. */
@@ -95,6 +113,8 @@ class SessionManager(
             scope = answer.scope ?: s.tokens.scope,
         )
         val updated = s.copy(tokens = tokens)
+        // detached while the refresh was out: the new tokens are not kept
+        if (store.session(s.baseDomain) == null) return null
         store.saveSession(updated)
         _state.value = AuthState.SignedIn(updated)
         tokens.accessToken
