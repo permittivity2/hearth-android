@@ -61,6 +61,26 @@ class SessionManagerTest {
         assertTrue(m.state.value is AuthState.SignedOut)
     }
 
+    @Test fun `a refresh refused because the app's registration is gone signs out instead of crashing`() = runTest {
+        val m = manager()
+        m.signIn(session(server, TokenSet("at1", "rt1", now + 3600)))
+        server.enqueue(json(401, """{"error": "not signed in"}"""))
+        server.enqueue(json(401, """{"error": "invalid_client", "error_description": "no such client"}"""))
+        val e = try { apiCall { HearthClient(server.suite(), m, userAgent = "test").api.account() }; null } catch (e: ApiError) { e }
+        assertEquals(401, e!!.status)
+        assertFalse(m.isSignedIn)
+    }
+
+    @Test fun `a refresh that fails some other way ends the call in its 401 and keeps the session`() = runTest {
+        val m = manager()
+        m.signIn(session(server, TokenSet("at1", "rt1", now + 3600)))
+        server.enqueue(json(401, """{"error": "not signed in"}"""))
+        server.enqueue(json(500, """{"error": "server_error"}"""))
+        val e = try { apiCall { HearthClient(server.suite(), m, userAgent = "test").api.account() }; null } catch (e: ApiError) { e }
+        assertEquals(401, e!!.status)
+        assertTrue(m.isSignedIn)
+    }
+
     @Test fun `a token already replaced is not refreshed again`() = runTest {
         val m = manager()
         m.signIn(session(server, TokenSet("at2", "rt2", now + 3600)))

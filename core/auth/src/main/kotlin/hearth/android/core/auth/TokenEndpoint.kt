@@ -47,7 +47,8 @@ class TokenEndpoint(private val http: OkHttpClient) {
         }
         val err = runCatching { HearthJson.decodeFromString(OAuthErrorBody.serializer(), text ?: "") }.getOrNull()
         val description = err?.errorDescription ?: "the login answered $code"
-        if (err?.error == "invalid_grant") throw SignedOutByServer(description)
+        // a dead refresh token, or the app's registration removed at the suite ("no such client"): signed out either way
+        if (err?.error == "invalid_grant" || err?.error == "invalid_client") throw SignedOutByServer(description)
         throw AuthException(description)
     }
 }

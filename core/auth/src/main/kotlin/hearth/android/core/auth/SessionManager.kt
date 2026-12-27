@@ -66,7 +66,12 @@ class SessionManager(
         return refresh(s.tokens.accessToken)
     }
 
-    override fun refreshAfter401(failed: String?): String? = runBlocking { refresh(failed) }
+    /**
+     * OkHttp's authenticator runs on its own thread: anything but an IOException thrown there ends the process, so a
+     * refresh that fails for any other reason (the login unreachable, an answer it cannot read) answers null and the
+     * call ends in its 401.
+     */
+    override fun refreshAfter401(failed: String?): String? = runBlocking { runCatching { refresh(failed) }.getOrNull() }
 
     /**
      * Refreshes unless the session's token already differs from [failed] (another caller refreshed meanwhile).
