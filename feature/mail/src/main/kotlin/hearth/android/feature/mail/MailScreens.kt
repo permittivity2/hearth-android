@@ -1,6 +1,31 @@
 package hearth.android.feature.mail
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.core.Animatable
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.MarkEmailUnread
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,7 +61,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forward
 import androidx.compose.material.icons.filled.MailOutline
-import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
@@ -112,9 +136,12 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
     var query by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    // the one row swiped open on its "Archive?" (another swipe, a tap or five seconds close it)
+    var revealed by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
     LaunchedEffect(Unit) { vm.resumed() }
+    BackHandler(enabled = state.selecting) { vm.clearSelection() }
     // load the next page when the last rows come into view
     LaunchedEffect(listState, state.items.size, state.next) {
         snapshotLastVisible(listState) { last -> if (last >= state.items.size - 5 && state.canLoadMore) vm.loadMore() }
@@ -123,7 +150,14 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
     Scaffold(
         modifier = modifier,
         topBar = {
-            TopAppBar(
+            if (state.selecting) SelectionBar(
+                count = state.selected.size,
+                onClose = { vm.clearSelection() },
+                onRead = { vm.markSelected(true) },
+                onUnread = { vm.markSelected(false) },
+                onArchive = { vm.archiveSelected() },
+                onDelete = { vm.trashSelected() },
+            ) else TopAppBar(
                 title = {
                     if (searching) {
                         OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, placeholder = { Text(if (repo.hasSearch) "Search all mail" else "Search ${state.mailbox}") },
@@ -160,7 +194,24 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
                     state.items.isEmpty() -> EmptyState("Nothing here yet", detail = "Nothing is on this phone for ${state.mailbox} and the suite did not answer.", icon = Icons.Default.CloudQueue)
                     else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                         items(state.items, key = { it.uid }) { h ->
-                            MailRow(h, onClick = { onOpen(state.mailbox, h.uid) }, onStar = { vm.toggleFlag(h) })
+                            SwipeToArchive(
+                                revealed = revealed == h.uid,
+                                enabled = !state.selecting,
+                                onReveal = { revealed = h.uid },
+                                onHide = { if (revealed == h.uid) revealed = null },
+                                onArchive = { revealed = null; vm.archive(h) },
+                            ) {
+                                MailRow(h, selecting = state.selecting, selected = h.uid in state.selected,
+                                    onClick = {
+                                        when {
+                                            state.selecting -> vm.select(h.uid)
+                                            revealed == h.uid -> revealed = null
+                                            else -> onOpen(state.mailbox, h.uid)
+                                        }
+                                    },
+                                    onLongClick = { revealed = null; vm.select(h.uid) },
+                                    onStar = { vm.toggleFlag(h) })
+                            }
                         }
                         if (state.loadingMore) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) } }
                         else if (state.next != null) item { TextButton(onClick = { vm.loadMore() }, modifier = Modifier.fillMaxWidth()) { Text("Older messages") } }
@@ -230,21 +281,95 @@ fun FolderList(mailboxes: List<Mailbox>, current: String, outboxPending: Int = 0
     }
 }
 
+/** The bar that stands in for the title while rows are selected: how many, and what to do with them. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MailRow(h: MailHeader, onClick: () -> Unit, onStar: () -> Unit) {
-    val weight = if (h.flags.seen) FontWeight.Normal else FontWeight.SemiBold
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+fun SelectionBar(count: Int, onClose: () -> Unit, onRead: () -> Unit, onUnread: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit) {
+    TopAppBar(
+        modifier = Modifier.testTag("selection-bar"),
+        navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Stop selecting") } },
+        title = { Text("$count selected") },
+        actions = {
+            IconButton(onClick = onRead) { Icon(Icons.Default.MarkEmailRead, "Mark read") }
+            IconButton(onClick = onUnread) { Icon(Icons.Default.MarkEmailUnread, "Mark unread") }
+            IconButton(onClick = onArchive) { Icon(Icons.Default.Archive, "Archive") }
+            IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete") }
+        },
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    )
+}
+
+/**
+ * A row that slides right to archive: let go past the middle of the button's width and it stays open on "Archive?" in
+ * the uncovered space -- a tap there archives; a tap on the row, a swipe back or five seconds and it closes.
+ */
+@Composable
+fun SwipeToArchive(revealed: Boolean, enabled: Boolean, onReveal: () -> Unit, onHide: () -> Unit, onArchive: () -> Unit, content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val revealPx = with(density) { 132.dp.toPx() }
+    val offset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(revealed) {
+        offset.animateTo(if (revealed) revealPx else 0f)
+        if (revealed) { kotlinx.coroutines.delay(5000); onHide() }
+    }
+    Box(Modifier.fillMaxWidth()) {
+        if (offset.value > 0.5f) Row(Modifier.matchParentSize().background(MaterialTheme.colorScheme.secondaryContainer), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxHeight().width(with(density) { offset.value.toDp() }).clickable(enabled = revealed, onClick = onArchive).testTag("archive-confirm").padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Archive, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                Spacer(Modifier.width(8.dp))
+                Text("Archive?", color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        Box(
+            Modifier.offset { IntOffset(offset.value.roundToInt(), 0) }.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+                .draggable(
+                    orientation = Orientation.Horizontal,
+                    enabled = enabled,
+                    state = rememberDraggableState { d -> scope.launch { offset.snapTo((offset.value + d).coerceIn(0f, revealPx * 1.6f)) } },
+                    onDragStopped = {
+                        if (offset.value > revealPx * 0.5f) { offset.animateTo(revealPx); onReveal() } else { offset.animateTo(0f); onHide() }
+                    },
+                ),
+        ) { content() }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun MailRow(h: MailHeader, onClick: () -> Unit, onStar: () -> Unit, selecting: Boolean = false, selected: Boolean = false, onLongClick: (() -> Unit)? = null) {
+    val unread = !h.flags.seen
+    val weight = if (unread) FontWeight.Bold else FontWeight.Normal
+    Column(
+        Modifier.fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
+            .testTag(if (unread) "row-unread" else "row-read"),
+    ) {
+        Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            // the unread dot (or, while selecting, the row's check)
+            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+                when {
+                    selecting -> Icon(if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked, contentDescription = if (selected) "Selected" else "Not selected",
+                        modifier = Modifier.size(18.dp), tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    unread -> Box(Modifier.size(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).semantics { contentDescription = "Unread" })
+                }
+            }
+            Spacer(Modifier.width(4.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(MailRepository.nameOf(h.from), style = MaterialTheme.typography.bodyLarge, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(MailRepository.nameOf(h.from), style = MaterialTheme.typography.bodyLarge, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        color = if (unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(8.dp))
-                    Text(formatStamp(h.date), style = MaterialTheme.typography.labelSmall, color = if (h.flags.seen) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                    Text(formatStamp(h.date), style = MaterialTheme.typography.labelSmall, fontWeight = if (unread) FontWeight.Bold else null, color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (h.hasAttachments) { Icon(Icons.Default.AttachFile, contentDescription = "Has attachments", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.width(4.dp)) }
-                    Text(h.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.bodyMedium, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = if (h.flags.seen) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                    Text(h.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.bodyMedium, fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             IconButton(onClick = onStar) { Icon(if (h.flags.flagged) Icons.Default.Star else Icons.Default.StarBorder, contentDescription = if (h.flags.flagged) "Unflag" else "Flag", tint = if (h.flags.flagged) hearth.android.core.ui.Skin.Warning else MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -290,6 +415,7 @@ fun MessageScreen(
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MarkEmailUnread, "More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Mark unread") }, onClick = { menu = false; vm.markUnread() })
+                            DropdownMenuItem(text = { Text("Archive") }, leadingIcon = { Icon(Icons.Default.Archive, null) }, onClick = { menu = false; vm.archive() })
                             DropdownMenuItem(text = { Text("Reply all") }, onClick = { menu = false; onReply(ComposeSeed.reply(m, all = true)) })
                             DropdownMenuItem(text = { Text("Forward") }, onClick = { menu = false; onReply(ComposeSeed.forward(m)) })
                         }
@@ -425,7 +551,7 @@ fun ComposeScreen(
             )
         },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.padding(padding).fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
             state.error?.let { ErrorBanner(it) }
             Column(Modifier.padding(horizontal = 16.dp)) {
                 OutlinedTextField(value = to, onValueChange = { to = it }, label = { Text("To") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
