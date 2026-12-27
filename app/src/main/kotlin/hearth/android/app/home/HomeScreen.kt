@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Note
@@ -125,7 +126,7 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
             }
         },
     ) { padding ->
-        NavHost(nav, startDestination = tabs.first().route, modifier = Modifier.padding(padding)) {
+        NavHost(nav, startDestination = tabs.first().route, modifier = Modifier.padding(padding).consumeWindowInsets(padding)) {
             if (index.hasMail) mailGraph(nav, graph.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null,
                 onViewAttachment = { mailbox, uid, a -> nav.navigate("mail/attachment/${Uri.encode(mailbox)}/$uid/${a.index}?name=${Uri.encode(a.name ?: "")}&type=${Uri.encode(a.type ?: "")}") })
             if (index.hasDrive) {

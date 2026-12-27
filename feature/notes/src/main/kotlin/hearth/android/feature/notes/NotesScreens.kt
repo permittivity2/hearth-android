@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -158,11 +160,12 @@ fun NoteScreen(repo: NotesRepository, id: Long?, onBack: () -> Unit) {
             }
             when {
                 state.loading && state.note == null -> LoadingBox()
-                editing -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                // the editor ends at the keyboard's top edge: the text box shrinks above it and scrolls itself, so the line
+                // being typed stays in sight
+                editing -> Column(Modifier.fillMaxSize().imePadding().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp).testTag("note-editor")) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Markdown") }, modifier = Modifier.fillMaxWidth().height(480.dp), textStyle = hearth.android.core.ui.MonoText)
-                    Spacer(Modifier.height(32.dp))
+                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Markdown") }, modifier = Modifier.fillMaxWidth().weight(1f).testTag("note-body"), textStyle = hearth.android.core.ui.MonoText)
                 }
                 else -> {
                     val n = state.note
