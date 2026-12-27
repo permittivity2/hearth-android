@@ -310,6 +310,9 @@ data class SearchHit(
     val folder: String? = null,
     val uid: Long? = null,
     val size: Long? = null,
+    /** The item's id when the suite spells it (a note's `note_id`, a file's `id`); older suites carry it only in [url]. */
+    val id: Long? = null,
+    @SerialName("note_id") val noteId: Long? = null,
 ) {
     /** The message a mail hit names: (folder, uid), from the fields or the `_mbox`/`_uid` of its webmail link. */
     fun mailTarget(): Pair<String, Long>? {

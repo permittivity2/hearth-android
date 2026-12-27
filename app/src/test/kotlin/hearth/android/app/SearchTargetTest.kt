@@ -1,6 +1,8 @@
 package hearth.android.app
 
+import hearth.android.app.home.NoteMatch
 import hearth.android.app.home.SearchTarget
+import hearth.android.core.api.Note
 import hearth.android.app.home.snippetText
 import hearth.android.core.api.SearchHit
 import org.junit.Assert.assertEquals
@@ -31,5 +33,26 @@ class SearchTargetTest {
         assertEquals(1, s.spanStyles.size)
         assertEquals("butter", s.text.substring(s.spanStyles[0].start, s.spanStyles[0].end))
         assertEquals("a <b> b", snippetText("a <b> b", html = false).text)
+    }
+
+    @Test fun `a note hit without a link (a search node without notes) is found by its title, or by its id when the suite gives one`() {
+        assertEquals(SearchTarget.NoteByTitle("Butter", "2026-12-01 09:00"), SearchTarget.of("notes", SearchHit(kind = "note", title = "Butter", snippet = "", `when` = "2026-12-01 09:00")))
+        assertEquals(SearchTarget.NoteByTitle("Butter", null), SearchTarget.of("notes", SearchHit(kind = "note", title = "Butter", snippet = "-")))
+        assertEquals(SearchTarget.Note(31), SearchTarget.of("notes", SearchHit(kind = "note", title = "Butter", noteId = 31)))
+        assertEquals(SearchTarget.File(57, "a.jpg"), SearchTarget.of("files", SearchHit(kind = "file", title = "a.jpg", id = 57)))
+    }
+
+    @Test fun `the note a title names is found by its title or first line or Untitled and the minute breaks a tie`() {
+        val notes = listOf(
+            Note(noteId = 1, title = "Butter", updatedAt = "2026-12-01T09:00:00Z"),
+            Note(noteId = 2, title = "Butter", updatedAt = "2026-12-02T10:30:00Z"),
+            Note(noteId = 3, title = "", body = "\n## Shopping list\nmilk"),
+            Note(noteId = 4, title = null, body = ""),
+        )
+        assertEquals(2L, NoteMatch.pick(notes, "Butter", "2026-12-02 10:30"))
+        assertEquals(1L, NoteMatch.pick(notes, "Butter", null))
+        assertEquals(3L, NoteMatch.pick(notes, "Shopping list", null))
+        assertEquals(4L, NoteMatch.pick(notes, "Untitled", null))
+        assertEquals(null, NoteMatch.pick(notes, "Bread", null))
     }
 }

@@ -178,6 +178,13 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
                     when (t) {
                         is SearchTarget.Message -> if (index.hasMail) nav.navigate(MailRoutes.message(t.mailbox, t.uid))
                         is SearchTarget.Note -> if (index.hasNotes) nav.navigate(NotesRoutes.note(t.id))
+                        is SearchTarget.NoteByTitle -> if (index.hasNotes) scope.launch {
+                            // the suite gave no id: the notes matching the title, else every note, and the one the hit names
+                            val id = runCatching { NoteMatch.pick(graph.notes.list(query = t.title), t.title, t.`when`) }.getOrNull()
+                                ?: runCatching { NoteMatch.pick(graph.notes.list(), t.title, t.`when`) }.getOrNull()
+                            if (id != null) nav.navigate(NotesRoutes.note(id))
+                            else android.widget.Toast.makeText(context, "Could not find the note \"${t.title}\"", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                         is SearchTarget.Folder -> if (index.hasDrive) nav.navigate("drive/folder/${t.id}?name=${Uri.encode(t.name)}")
                         is SearchTarget.File -> if (index.hasDrive) {
                             val item = DriveItem(id = t.id, name = t.name)

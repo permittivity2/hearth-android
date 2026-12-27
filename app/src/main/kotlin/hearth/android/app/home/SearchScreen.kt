@@ -73,6 +73,8 @@ import kotlinx.coroutines.launch
 sealed interface SearchTarget {
     data class Message(val mailbox: String, val uid: Long) : SearchTarget
     data class Note(val id: Long) : SearchTarget
+    /** A note hit with no id and no link (a search node without the notes feature gives none): found by its title. */
+    data class NoteByTitle(val title: String, val `when`: String?) : SearchTarget
     data class Folder(val id: Long, val name: String) : SearchTarget
     data class File(val id: Long, val name: String) : SearchTarget
     data class Web(val url: String) : SearchTarget
@@ -83,9 +85,11 @@ sealed interface SearchTarget {
             val url = hit.url
             return when (source) {
                 "mail" -> hit.mailTarget()?.let { (box, uid) -> Message(box, uid) } ?: url?.let { Web(it) }
-                "notes" -> url?.let { Regex("/n/(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() }?.let { Note(it) } ?: url?.let { Web(it) }
+                "notes" -> (hit.noteId ?: hit.id ?: url?.let { Regex("/n/(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() })?.let { Note(it) }
+                    ?: hit.title?.takeIf { it.isNotBlank() }?.let { NoteByTitle(it, hit.`when`) }
+                    ?: url?.let { Web(it) }
                 "files" -> {
-                    val id = url?.let { Regex("/[df]/(\\d+)(?:[/?#]|$)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+                    val id = hit.id ?: url?.let { Regex("/[df]/(\\d+)(?:[/?#]|$)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
                     val name = hit.title ?: "file"
                     when {
                         id == null -> url?.let { Web(it) }
@@ -100,6 +104,33 @@ sealed interface SearchTarget {
         /** The order the sections show in, and their names. */
         val ORDER = listOf("mail", "notes", "files", "calendar", "contacts")
         fun label(source: String): String = when (source) { "mail" -> "Mail"; "notes" -> "Notes"; "files" -> "Files"; "calendar" -> "Calendar"; "contacts" -> "Contacts"; else -> source.replaceFirstChar { it.uppercase() } }
+    }
+}
+
+/**
+ * The note a search hit names when the hit carries no id: the suite's search titles a note by its title, else its
+ * first line (without Markdown's #), else "Untitled", cut at 80 characters; `when` is its last change to the minute.
+ */
+object NoteMatch {
+    fun shownTitle(n: hearth.android.core.api.Note): String =
+        n.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (n.body ?: n.preview)?.lineSequence()?.map { it.trim().trimStart('#').trim() }?.firstOrNull { it.isNotEmpty() }
+            ?: "Untitled"
+
+    private fun same(hitTitle: String, shown: String): Boolean {
+        val h = hitTitle.trim().removeSuffix("…").removeSuffix("...").trim()
+        val t = shown.trim()
+        return t == h || (h.length >= 20 && t.startsWith(h))
+    }
+
+    private fun minute(s: String?): String? = s?.replace('T', ' ')?.take(16)
+
+    /** The id of the note the hit names, or null when none of [notes] fits. */
+    fun pick(notes: List<hearth.android.core.api.Note>, title: String, `when`: String?): Long? {
+        val byTitle = notes.filter { same(title, shownTitle(it)) }
+        if (byTitle.size == 1) return byTitle[0].noteId
+        if (byTitle.size > 1) return (byTitle.firstOrNull { `when` != null && minute(it.updatedAt) == minute(`when`) } ?: byTitle[0]).noteId
+        return null
     }
 }
 
