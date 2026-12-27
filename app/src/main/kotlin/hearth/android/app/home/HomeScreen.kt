@@ -54,7 +54,9 @@ import hearth.android.feature.drive.DriveFilePicker
 import hearth.android.feature.drive.DriveRepository
 import hearth.android.core.api.AbilityIndex
 import hearth.android.core.api.userMessage
-import hearth.android.core.auth.StoredSession
+import hearth.android.app.AccountGraph
+import hearth.android.app.ConnectTarget
+import hearth.android.app.onboarding.ConnectScreen
 import hearth.android.core.ui.EmptyState
 import hearth.android.core.ui.ErrorBanner
 import hearth.android.core.ui.LoadingBox
@@ -69,42 +71,55 @@ import kotlinx.coroutines.launch
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
 private const val DRIVE_PICK = "drive/pick"
+private const val ACCOUNTS = "accounts"
+private const val ATTACH = "accounts/attach"
+private fun connectRoute(t: ConnectTarget) = "$ACCOUNTS/connect/${t.baseDomain}?u=${Uri.encode(t.email ?: "")}"
 
 /** Home: the bottom bar with the tabs the suite's index allows, each a nested graph. */
 @Composable
-fun HomeScreen(graph: HearthGraph, session: StoredSession, openUri: (String, String?) -> Unit, open: OpenMessage? = null, onOpenTaken: () -> Unit = {}) {
-    val index by graph.index.collectAsStateWithLifecycle()
+fun HomeScreen(graph: HearthGraph, acct: AccountGraph, openUri: (String, String?) -> Unit, open: OpenMessage? = null, onOpenTaken: () -> Unit = {},
+               link: ConnectTarget? = null, onLinkTaken: () -> Unit = {}) {
+    val index by acct.index.collectAsStateWithLifecycle()
     var loading by remember { mutableStateOf(index.abilities.isEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-    LaunchedEffect(session.baseDomain) {
+    LaunchedEffect(acct.baseDomain) {
         if (index.abilities.isEmpty()) {
             // the stored index opens the tabs at once (and without a network); the suite's own answer follows
-            val restored = graph.restoreIndex()
+            val restored = acct.restoreIndex()
             loading = !restored
-            runCatching { graph.loadIndex() }.onFailure { if (!restored) error = it.userMessage() }
+            runCatching { acct.loadIndex() }.onFailure { if (!restored) error = it.userMessage() }
             loading = false
         }
-        if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // asked once the tabs stand; a launcher not registered yet (a switch of account recomposing) is skipped, not a crash
+        if (Build.VERSION.SDK_INT >= 33 && !graph.notifier.allowed()) runCatching { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
 
     when {
-        loading -> LoadingBox(label = "Asking ${session.baseDomain} what it offers")
+        loading -> LoadingBox(label = "Asking ${acct.baseDomain} what it offers")
         index.abilities.isEmpty() -> Column(Modifier.fillMaxSize()) {
-            ErrorBanner(error ?: "the suite listed no abilities", onRetry = { scope.launch { loading = true; runCatching { graph.loadIndex() }.onFailure { error = it.userMessage() }; loading = false } })
-            EmptyState("Could not read ${session.baseDomain}'s abilities", detail = "The sign-in may have been revoked, or the suite is down.")
-            Button(onClick = { scope.launch { graph.signOut() } }, modifier = Modifier.padding(24.dp)) { Text("Sign out") }
+            ErrorBanner(error ?: "the suite listed no abilities", onRetry = { scope.launch { loading = true; runCatching { acct.loadIndex() }.onFailure { error = it.userMessage() }; loading = false } })
+            EmptyState("Could not read ${acct.baseDomain}'s abilities", detail = "The sign-in may have been revoked, or the suite is down.")
+            Button(onClick = { scope.launch { graph.detach(acct.baseDomain) } }, modifier = Modifier.padding(24.dp)) { Text("Detach ${acct.baseDomain}") }
+            // another attached account stays one tap away
+            val others = graph.accounts.collectAsStateWithLifecycle().value.filter { it.baseDomain != acct.baseDomain }
+            others.forEach { o -> androidx.compose.material3.OutlinedButton(onClick = { graph.switchTo(o.baseDomain) }, modifier = Modifier.padding(horizontal = 24.dp)) { Text("Switch to ${o.address.collectAsStateWithLifecycle().value}") } }
         }
-        else -> HomeTabs(graph, index, openUri, open, onOpenTaken)
+        else -> HomeTabs(graph, acct, index, openUri, open, onOpenTaken, link, onLinkTaken)
     }
 }
 
 @Composable
-private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, String?) -> Unit, open: OpenMessage?, onOpenTaken: () -> Unit) {
+private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex, openUri: (String, String?) -> Unit, open: OpenMessage?, onOpenTaken: () -> Unit,
+                     link: ConnectTarget?, onLinkTaken: () -> Unit) {
     val nav = rememberNavController()
     val context = LocalContext.current
+    val rows = rememberAccountRows(graph)
+    val accountControl: @Composable (Modifier) -> Unit = { m -> AccountSwitcher(rows, onSwitch = { graph.switchTo(it) }, onModify = { nav.navigate(ACCOUNTS) }, modifier = m) }
+    // a connect link opened while signed in: attach that suite too
+    LaunchedEffect(link) { if (link != null) { nav.navigate(connectRoute(link)); onLinkTaken() } }
     // a notification's message: straight to it
     LaunchedEffect(open) { if (open != null && index.hasMail) { nav.navigate(MailRoutes.message(open.mailbox, open.uid)); onOpenTaken() } }
     val tabs = buildList {
@@ -130,10 +145,10 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
         },
     ) { padding ->
         NavHost(nav, startDestination = tabs.first().route, modifier = Modifier.padding(padding).consumeWindowInsets(padding)) {
-            if (index.hasMail) mailGraph(nav, graph.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null,
+            if (index.hasMail) mailGraph(nav, acct.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null, accountControl = accountControl,
                 onViewAttachment = { mailbox, uid, a -> nav.navigate("mail/attachment/${Uri.encode(mailbox)}/$uid/${a.index}?name=${Uri.encode(a.name ?: "")}&type=${Uri.encode(a.type ?: "")}") })
             if (index.hasDrive) {
-                composable("drive") { DriveScreen(graph.drive, graph.downloader, onOpenFile = openUri, onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") }) }
+                composable("drive") { DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") }) }
                 composable("drive/view/{id}?name={name}&kind={kind}", arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("name") { type = NavType.StringType; defaultValue = "" }, navArgument("kind") { type = NavType.StringType; defaultValue = "" })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0L
                     val name = entry.arguments?.getString("name")?.ifBlank { "file" } ?: "file"
@@ -142,9 +157,9 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
                     val scope = rememberCoroutineScope()
                     QuickViewScreen(
                         title = name, kind = quickViewKind(name, kind, DriveRepository.mimeOf(item)) ?: "image", cacheDir = context.cacheDir, cacheName = "drive-$id-${MediaStoreDownloader.safeName(name)}",
-                        fetch = { into, progress -> graph.drive.stream(id, into, progress) },
+                        fetch = { into, progress -> acct.drive.stream(id, into, progress) },
                         onBack = { nav.popBackStack() },
-                        onSave = { scope.launch { runCatching { graph.drive.download(item, graph.downloader) } } },
+                        onSave = { scope.launch { runCatching { acct.drive.download(item, graph.downloader) } } },
                         onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), DriveRepository.mimeOf(item)) },
                     )
                 }
@@ -152,11 +167,11 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
                 composable("drive/folder/{id}?name={name}", arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("name") { type = NavType.StringType; defaultValue = "" })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0L
                     val name = entry.arguments?.getString("name")?.ifBlank { "Folder" } ?: "Folder"
-                    DriveScreen(graph.drive, graph.downloader, onOpenFile = openUri, startAt = hearth.android.feature.drive.Crumb(id, name),
+                    DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, startAt = hearth.android.feature.drive.Crumb(id, name),
                         onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") })
                 }
                 composable(DRIVE_PICK) {
-                    DriveFilePicker(graph.drive, graph.downloader, title = "Attach from your drive",
+                    DriveFilePicker(acct.drive, graph.downloader, title = "Attach from your drive",
                         onPick = { item -> nav.previousBackStackEntry?.savedStateHandle?.set(MailRoutes.PICKED_DRIVE_FILE, "${item.id}|${item.size ?: ""}|${item.name}"); nav.popBackStack() },
                         onCancel = { nav.popBackStack() })
                 }
@@ -168,10 +183,10 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
                 val mailbox = a?.getString("mailbox") ?: "INBOX"; val uid = a?.getLong("uid") ?: 0L; val n = a?.getInt("n") ?: 1
                 val name = a?.getString("name")?.ifBlank { "attachment $n" } ?: "attachment $n"; val type = a?.getString("type")?.ifBlank { null }
                 QuickViewScreen(title = name, kind = quickViewKind(name, null, type) ?: "image", cacheDir = context.cacheDir, cacheName = "mail-${MediaStoreDownloader.safeName(mailbox)}-$uid-$n-${MediaStoreDownloader.safeName(name)}",
-                    fetch = { into, progress -> graph.mail.attachmentBytes(mailbox, uid, n, into, progress) }, onBack = { nav.popBackStack() },
+                    fetch = { into, progress -> acct.mail.attachmentBytes(mailbox, uid, n, into, progress) }, onBack = { nav.popBackStack() },
                     onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), type) })
             }
-            if (index.hasNotes) notesGraph(nav, graph.notes)
+            if (index.hasNotes) notesGraph(nav, acct.notes)
             if (index.hasSearch) composable("search") {
                 val scope = rememberCoroutineScope()
                 SearchScreen(graph, onOpen = { t ->
@@ -180,8 +195,8 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
                         is SearchTarget.Note -> if (index.hasNotes) nav.navigate(NotesRoutes.note(t.id))
                         is SearchTarget.NoteByTitle -> if (index.hasNotes) scope.launch {
                             // the suite gave no id: the notes matching the title, else every note, and the one the hit names
-                            val id = runCatching { NoteMatch.pick(graph.notes.list(query = t.title), t.title, t.`when`) }.getOrNull()
-                                ?: runCatching { NoteMatch.pick(graph.notes.list(), t.title, t.`when`) }.getOrNull()
+                            val id = runCatching { NoteMatch.pick(acct.notes.list(query = t.title), t.title, t.`when`) }.getOrNull()
+                                ?: runCatching { NoteMatch.pick(acct.notes.list(), t.title, t.`when`) }.getOrNull()
                             if (id != null) nav.navigate(NotesRoutes.note(id))
                             else android.widget.Toast.makeText(context, "Could not find the note \"${t.title}\"", android.widget.Toast.LENGTH_SHORT).show()
                         }
@@ -189,15 +204,28 @@ private fun HomeTabs(graph: HearthGraph, index: AbilityIndex, openUri: (String, 
                         is SearchTarget.File -> if (index.hasDrive) {
                             val item = DriveItem(id = t.id, name = t.name)
                             if (quickViewKind(t.name, null, DriveRepository.mimeOf(item)) != null) nav.navigate("drive/view/${t.id}?name=${Uri.encode(t.name)}&kind=")
-                            else scope.launch { runCatching { graph.drive.download(item, graph.downloader) }.onSuccess { f -> openUri(f.uri, f.mimeType) } }
+                            else scope.launch { runCatching { acct.drive.download(item, graph.downloader) }.onSuccess { f -> openUri(f.uri, f.mimeType) } }
                         }
                         is SearchTarget.Web -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(t.url))) }
                     }
                 })
             }
-            if (index.hasChat) composable("chat") { ChatScreen(graph.chat) }
-            composable("settings") { SettingsScreen(graph, onAbout = { nav.navigate("about") }) }
-            composable("about") { AboutScreen(graph, onBack = { nav.popBackStack() }) }
+            if (index.hasChat) composable("chat") { ChatScreen(acct.chat) }
+            composable("settings") { SettingsScreen(graph, acct, onAbout = { nav.navigate("about") }, onModifyDomains = { nav.navigate(ACCOUNTS) }) }
+            composable(ACCOUNTS) {
+                val scope = rememberCoroutineScope()
+                ModifyDomainsScreen(rows, onBack = { nav.popBackStack() }, onAttach = { nav.navigate(ATTACH) }, onSwitch = { graph.switchTo(it) },
+                    onDetach = { bd -> scope.launch { graph.detach(bd) } })
+            }
+            composable(ATTACH) {
+                AttachScreen(defaultBaseDomain = "", onBack = { nav.popBackStack() }, onConnect = { target -> nav.navigate(connectRoute(target)) })
+            }
+            composable("$ACCOUNTS/connect/{bd}?u={u}") { entry ->
+                val bd = entry.arguments?.getString("bd") ?: ""
+                val u = entry.arguments?.getString("u")?.takeIf { it.isNotBlank() }
+                ConnectScreen(graph, ConnectTarget(bd, u), onBack = { nav.popBackStack() }, onDone = { nav.popBackStack(ACCOUNTS, inclusive = false) })
+            }
+            composable("about") { AboutScreen(graph, acct, onBack = { nav.popBackStack() }) }
         }
     }
 }

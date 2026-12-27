@@ -41,6 +41,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.ui.Alignment
 import hearth.android.core.api.Suite
+import hearth.android.app.AccountGraph
 import hearth.android.core.ui.ConfirmDialog
 import hearth.android.core.ui.KeyValueRow
 import hearth.android.core.ui.ListRow
@@ -52,15 +53,16 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(graph: HearthGraph, onAbout: () -> Unit) {
-    val session = graph.sessions.session
-    val account by graph.account.collectAsStateWithLifecycle()
-    val index by graph.index.collectAsStateWithLifecycle()
+fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, onModifyDomains: () -> Unit = {}) {
+    val session = acct.session
+    val account by acct.account.collectAsStateWithLifecycle()
+    val index by acct.index.collectAsStateWithLifecycle()
+    val attached by graph.accounts.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var confirmSignOut by remember { mutableStateOf(false) }
     val settings by graph.settings.state.collectAsStateWithLifecycle()
-    var cacheSize by remember { mutableStateOf(graph.cache.sizeBytes()) }
+    var cacheSize by remember { mutableStateOf(acct.cache.sizeBytes()) }
     var cleared by remember { mutableStateOf(false) }
     var checked by remember { mutableStateOf(false) }
     val suite = session?.let { Suite.of(it.baseDomain) }
@@ -76,6 +78,7 @@ fun SettingsScreen(graph: HearthGraph, onAbout: () -> Unit) {
             account?.usage?.get("drive")?.bytes?.let { KeyValueRow("Drive", formatBytes(it) + (account?.limits?.get("drive")?.limitMb?.let { l -> " of ${formatBytes(l * 1024 * 1024)}" } ?: "")) }
             index.hearthd?.let { KeyValueRow("hearthd", it) }
             KeyValueRow("This app may", session?.tokens?.scope?.replace("offline_access", "stay connected") ?: "")
+            ListRow("Hearth Domains", subtitle = "${attached.size} attached: ${attached.joinToString(", ") { it.baseDomain }}. Attach another or detach one.", modifier = Modifier.clickable(onClick = onModifyDomains).testTag("settings-domains"))
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
             SectionLabel("Look")
@@ -88,7 +91,7 @@ fun SettingsScreen(graph: HearthGraph, onAbout: () -> Unit) {
 
             SectionLabel("Checking for new mail")
             var pollMenu by remember { mutableStateOf(false) }
-            Box { ListRow(Settings.pollLabel(settings.pollMinutes), subtitle = if (settings.pollMinutes > 0) "The app asks ${session?.baseDomain} for new mail in the background and notifies you of each new message." else "No background checks; pull the list to refresh.", modifier = Modifier.clickable { pollMenu = true })
+            Box { ListRow(Settings.pollLabel(settings.pollMinutes), subtitle = if (settings.pollMinutes > 0) "The app asks ${if (attached.size > 1) "each attached suite" else session?.baseDomain} for new mail in the background and notifies you of each new message." else "No background checks; pull the list to refresh.", modifier = Modifier.clickable { pollMenu = true })
                 DropdownMenu(expanded = pollMenu, onDismissRequest = { pollMenu = false }) {
                     Settings.POLL_CHOICES.forEach { m -> DropdownMenuItem(text = { Text(Settings.pollLabel(m)) }, onClick = { pollMenu = false; graph.settings.update { it.copy(pollMinutes = m) }; graph.settingsChanged() }) }
                 } }
@@ -105,8 +108,8 @@ fun SettingsScreen(graph: HearthGraph, onAbout: () -> Unit) {
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
             SectionLabel("On this phone")
-            ListRow("Cached lists", subtitle = "The newest headers of each folder, your notes and the drive's listings, ${formatBytes(cacheSize)} on this phone, so the lists open at once. Tap to clear.",
-                modifier = Modifier.clickable { scope.launch { graph.cache.clear(); cacheSize = graph.cache.sizeBytes(); cleared = true } })
+            ListRow("Cached lists of ${session?.baseDomain ?: "this account"}", subtitle = "The newest headers of each folder, your notes and the drive's listings, ${formatBytes(cacheSize)} on this phone, so the lists open at once. Tap to clear.",
+                modifier = Modifier.clickable { scope.launch { acct.cache.clear(); cacheSize = acct.cache.sizeBytes(); cleared = true } })
             if (cleared) Text("Cleared. The lists fill again from the suite.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -119,16 +122,16 @@ fun SettingsScreen(graph: HearthGraph, onAbout: () -> Unit) {
 
             if (!graph.tokensEncrypted) Text("This device's Keystore refused: the tokens are kept in plain app storage.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(16.dp))
 
-            OutlinedButton(onClick = { confirmSignOut = true }, modifier = Modifier.fillMaxWidth().padding(16.dp)) { Text("Sign out", color = MaterialTheme.colorScheme.error) }
+            OutlinedButton(onClick = { confirmSignOut = true }, modifier = Modifier.fillMaxWidth().padding(16.dp)) { Text(if (attached.size > 1) "Sign out of ${session?.baseDomain}" else "Sign out", color = MaterialTheme.colorScheme.error) }
         }
     }
-    if (confirmSignOut) ConfirmDialog("Sign out?", "The app's tokens are revoked at ${session?.baseDomain} and forgotten here. Nothing of your mail, files or notes is on this phone except what you downloaded.", "Sign out",
-        onConfirm = { confirmSignOut = false; scope.launch { graph.signOut() } }, onDismiss = { confirmSignOut = false }, destructive = true)
+    if (confirmSignOut) ConfirmDialog("Sign out?", "The app's tokens are revoked at ${session?.baseDomain} and forgotten here, with this account's copy of the lists and its outbox. Nothing of your mail, files or notes is on this phone except what you downloaded.", "Sign out",
+        onConfirm = { confirmSignOut = false; scope.launch { graph.detach(acct.baseDomain) } }, onDismiss = { confirmSignOut = false }, destructive = true)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AboutScreen(graph: HearthGraph, onBack: () -> Unit) {
+fun AboutScreen(graph: HearthGraph, acct: AccountGraph, onBack: () -> Unit) {
     val context = LocalContext.current
     fun open(url: String) = context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     Scaffold(topBar = { TopAppBar(title = { Text("About") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { padding ->
@@ -138,7 +141,7 @@ fun AboutScreen(graph: HearthGraph, onBack: () -> Unit) {
             KeyValueRow("Licence", "GNU AGPL 3.0")
             ListRow("Source code", subtitle = BuildConfig.HEARTH_SOURCE_URL, modifier = Modifier.clickable { open(BuildConfig.HEARTH_SOURCE_URL) })
             ListRow("Licence text", subtitle = "gnu.org/licenses/agpl-3.0", modifier = Modifier.clickable { open("https://www.gnu.org/licenses/agpl-3.0.html") })
-            graph.sessions.session?.let { s ->
+            acct.session?.let { s ->
                 val suite = Suite.of(s.baseDomain)
                 ListRow("Your suite's API reference", subtitle = suite.referenceUrl, modifier = Modifier.clickable { open(suite.referenceUrl) })
             }
