@@ -68,7 +68,7 @@ import hearth.android.core.ui.formatStamp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NotesListScreen(repo: NotesRepository, onOpen: (Long) -> Unit, onNew: () -> Unit, modifier: Modifier = Modifier) {
+fun NotesListScreen(repo: NotesRepository, onOpen: (Long) -> Unit, onNew: () -> Unit, modifier: Modifier = Modifier, invites: hearth.android.core.ui.InviteBoxModel? = null) {
     val vm: NotesListViewModel = viewModel(factory = viewModelFactory { initializer { NotesListViewModel(repo) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -78,7 +78,7 @@ fun NotesListScreen(repo: NotesRepository, onOpen: (Long) -> Unit, onNew: () -> 
 
     Scaffold(
         modifier = modifier,
-        topBar = { TopAppBar(title = { Text("Notes") }, actions = { IconButton(onClick = { vm.refresh() }) { Icon(Icons.Default.Refresh, "Refresh") } }) },
+        topBar = { TopAppBar(title = { Text("Notes") }, actions = { invites?.let { hearth.android.core.ui.InviteAction(it) }; IconButton(onClick = { vm.refresh() }) { Icon(Icons.Default.Refresh, "Refresh") } }) },
         floatingActionButton = { FloatingActionButton(onClick = onNew) { Icon(Icons.Default.Add, "New note") } },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->

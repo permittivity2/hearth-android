@@ -53,7 +53,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, onModifyDomains: () -> Unit = {}) {
+fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, onModifyDomains: () -> Unit = {}, invites: hearth.android.core.ui.InviteBoxModel? = null) {
     val session = acct.session
     val account by acct.account.collectAsStateWithLifecycle()
     val index by acct.index.collectAsStateWithLifecycle()
@@ -68,7 +68,7 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
     val suite = session?.let { Suite.of(it.baseDomain) }
     fun open(url: String) = context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
+    Scaffold(topBar = { TopAppBar(title = { Text("Settings") }, actions = { invites?.let { hearth.android.core.ui.InviteAction(it) } }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
             SectionLabel("Account")
             KeyValueRow("Suite", session?.baseDomain ?: "")

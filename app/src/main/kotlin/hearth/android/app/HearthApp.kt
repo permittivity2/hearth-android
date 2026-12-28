@@ -105,8 +105,21 @@ class AccountGraph internal constructor(
     val notes: NotesRepository get() = NotesRepository(client(), notesCache)
     val chat: ChatRepository get() = ChatRepository.stub { _index.value }
 
+    /** This account's invite box (hearthd 0.113.0): the count, the reason it is frozen, the send; null on an older suite. */
+    private val inviteScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
+    val invites: hearth.android.core.ui.InviteBoxModel by lazy {
+        hearth.android.core.ui.InviteBoxModel(object : hearth.android.core.ui.InviteSource {
+            override suspend fun state() = hearth.android.core.api.apiCall { client().api.invites() }
+            override suspend fun send(address: String) = hearth.android.core.api.apiCall { client().api.inviteSend(hearth.android.core.api.InviteSendRequest(address)) }
+        }, inviteScope)
+    }
+
     /** INBOX's unread count on the phone, as it changes (the list, the poll and every read or move move it). */
     val unread: Flow<Long?> by lazy { runCatching { mailCache.unseenWatch("INBOX") }.getOrElse { flowOf(null) } }
+
+    /** Whether [index] came from the suite in this process (a stored one may predate the suite's last upgrade). */
+    @Volatile var indexFresh: Boolean = false
+        private set
 
     /** The stored index of this suite, into [index]; false when there is none yet. */
     fun restoreIndex(): Boolean {
@@ -123,6 +136,7 @@ class AccountGraph internal constructor(
         val c = client()
         val idx = c.api.index()
         _index.value = idx
+        indexFresh = true
         indexPrefs.edit().putString("index.$baseDomain", HearthJson.encodeToString(AbilityIndex.serializer(), idx)).apply()
         runCatching { c.api.account() }.onSuccess { a -> learnt(a); indexPrefs.edit().putString("account.$baseDomain", HearthJson.encodeToString(Account.serializer(), a)).apply() }
         return idx
@@ -140,6 +154,7 @@ class AccountGraph internal constructor(
     /** Detached: what this account kept on the phone goes (its copy, its index); the suite's data is never touched. */
     fun purge() {
         runCatching { mailLive.scope.cancel() }
+        runCatching { inviteScope.cancel() }
         runCatching { cache.delete() }
         indexPrefs.edit().remove("index.$baseDomain").remove("account.$baseDomain").apply()
     }
@@ -147,6 +162,7 @@ class AccountGraph internal constructor(
     /** Signed out by the suite: the bus stops, the copy stays for a sign-in again (its outbox is that person's unsent mail). */
     fun close() {
         runCatching { mailLive.scope.cancel() }
+        runCatching { inviteScope.cancel() }
         runCatching { cache.db.close() }
     }
 }

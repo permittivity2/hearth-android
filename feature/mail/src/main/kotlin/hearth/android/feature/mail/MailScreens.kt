@@ -130,7 +130,7 @@ import hearth.android.core.ui.formatStampLong
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) -> Unit, onCompose: () -> Unit, onOutbox: () -> Unit = {}, modifier: Modifier = Modifier,
-                   accountControl: (@Composable (Modifier) -> Unit)? = null) {
+                   accountControl: (@Composable (Modifier) -> Unit)? = null, invites: hearth.android.core.ui.InviteBoxModel? = null) {
     val vm: MailListViewModel = viewModel(factory = viewModelFactory { initializer { MailListViewModel(repo) } })
     val state by vm.state.collectAsStateWithLifecycle()
     var showFolders by rememberSaveable { mutableStateOf(false) }
@@ -188,6 +188,8 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
+            // the invite box, directly under the INBOX title (hidden while searching or selecting)
+            if (invites != null && !searching && !state.selecting && state.hits == null) hearth.android.core.ui.InviteBox(invites, Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 4.dp))
             if (!state.searching) CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing || (state.loading && state.fetchedAt != null), failed = state.error?.takeIf { state.fromCache || state.items.isNotEmpty() })
             state.error?.takeIf { state.items.isEmpty() || state.searching }?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
             val hits = state.hits

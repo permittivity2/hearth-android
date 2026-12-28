@@ -174,12 +174,12 @@ class SearchViewModel(private val ask: suspend (String) -> SearchAnswer) : ViewM
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchScreen(graph: hearth.android.app.HearthGraph, onOpen: (SearchTarget) -> Unit) {
+fun SearchScreen(graph: hearth.android.app.HearthGraph, onOpen: (SearchTarget) -> Unit, invites: hearth.android.core.ui.InviteBoxModel? = null) {
     val vm: SearchViewModel = viewModel(factory = viewModelFactory { initializer { SearchViewModel { q -> apiCall { graph.client().api.search(q = q) } } } })
     val state by vm.state.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Search") }) }) { padding ->
+    Scaffold(topBar = { TopAppBar(title = { Text("Search") }, actions = { invites?.let { hearth.android.core.ui.InviteAction(it) } }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it }, singleLine = true,

@@ -92,7 +92,8 @@ fun iconFor(item: DriveItem): ImageVector = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriString: String, mime: String?) -> Unit, onQuickView: ((DriveItem) -> Unit)? = null, modifier: Modifier = Modifier, startAt: Crumb? = null) {
+fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriString: String, mime: String?) -> Unit, onQuickView: ((DriveItem) -> Unit)? = null, modifier: Modifier = Modifier, startAt: Crumb? = null,
+                invites: hearth.android.core.ui.InviteBoxModel? = null) {
     val vm: DriveViewModel = viewModel(key = "drive/${startAt?.id ?: "top"}", factory = viewModelFactory { initializer { DriveViewModel(repo, downloader, startAt) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -114,7 +115,7 @@ fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriS
             TopAppBar(
                 title = { Text(state.folderName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { if (state.crumbs.size > 1) IconButton(onClick = { vm.up() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Up") } },
-                actions = { IconButton(onClick = { vm.refresh() }) { Icon(Icons.Default.Refresh, "Refresh") } },
+                actions = { invites?.let { hearth.android.core.ui.InviteAction(it) }; IconButton(onClick = { vm.refresh() }) { Icon(Icons.Default.Refresh, "Refresh") } },
             )
         },
         floatingActionButton = {

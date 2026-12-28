@@ -27,8 +27,8 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
 - **The connect link** `https://account.<bd>/app/connect?u=<email>` (and `hearth://connect?bd=<bd>&u=<email>`) from
   the account page or the welcome mail opens the app with the suite and the address filled in; a QR code of it is
   scanned in the app. Typing the base domain by hand works too. See `docs/connect-link.md`.
-- **The ability index** `GET /api/v1` is fetched at sign-in: the tabs follow what the suite lists (the Chat tab
-  appears when a `chat` family does). Every error on screen is the API's own sentence.
+- **The ability index** `GET /api/v1` is fetched at sign-in and once per start: the tabs follow what the suite
+  lists. Every error on screen is the API's own sentence.
 - **On the phone**: Room keeps each list's last answer (the newest headers per folder, the notes, the drive's
   listings), the outbox and the background check's bookmarks; WorkManager sends the outbox and checks for new mail
   every 15 minutes (`mail-changes` when the suite has it, else `mail-list` by UID); `BiometricPrompt` locks the app
@@ -43,6 +43,14 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   and revokes its tokens, never touches the suite), and a red number counts the other accounts' unread. The
   background check and the outbox run for every account; a notification names its account and opens it.
   Mail, Drive, Notes and Search follow the active account. A 0.3.x install keeps its one account as it was.
+- **The invite box** (0.5.0, hearthd 0.113.0's `invites` / `invite-send`): the suite's pages carry a box to invite
+  someone from outside; the app carries the same one, for the active account -- under the INBOX title on the mail
+  list (a field whose words say "You have 5 invites left" and an Invite button), and folded into an icon right of
+  the title on Drive, Notes, Search, Chat and Settings (a tap unfolds the field). While the account may not invite
+  the box is greyed and says why ("Invites open in 12 days", "No invites left", "Invites are paused"); a refusal
+  shows the suite's own sentence; the count is asked again after every send. A suite without the abilities shows
+  no box. The stored ability index is refreshed from the suite once per start, so a suite's upgrade shows at once.
+- **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).
 

@@ -19,6 +19,11 @@ interface HearthApi {
     @GET(Abilities.Paths.ACCOUNT) suspend fun account(): Account
     @GET(Abilities.Paths.LIST_APPS) suspend fun connectedApps(): ConnectedApps
 
+    // ---- invites (Invites.kt) ----
+    @GET(Abilities.Paths.INVITES) suspend fun invites(): InvitesAnswer
+    @POST(Abilities.Paths.INVITE_SEND) suspend fun inviteSend(@Body body: InviteSendRequest): InviteSendResult
+    @DELETE(Abilities.Paths.INVITE_REVOKE) suspend fun inviteRevoke(@Path("id") id: Long): InviteRevokeResult
+
     // ---- mail ----
     @GET(Abilities.Paths.MAILBOXES) suspend fun mailboxes(): MailboxList
     @GET(Abilities.Paths.MAIL_LIST) suspend fun mailList(

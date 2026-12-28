@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
 import hearth.android.core.api.hasSearch
+import hearth.android.core.api.hasInvites
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -92,6 +93,10 @@ fun HomeScreen(graph: HearthGraph, acct: AccountGraph, openUri: (String, String?
             loading = !restored
             runCatching { acct.loadIndex() }.onFailure { if (!restored) error = it.userMessage() }
             loading = false
+        } else if (!acct.indexFresh) {
+            // the index was restored from the phone (the poll worker may have done it first): ask the suite once a
+            // process, so what a suite's upgrade adds (0.113.0's invites) shows without signing in again
+            runCatching { acct.loadIndex() }
         }
         // asked once the tabs stand; a launcher not registered yet (a switch of account recomposing) is skipped, not a crash
         if (Build.VERSION.SDK_INT >= 33 && !graph.notifier.allowed()) runCatching { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
@@ -122,12 +127,14 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
     LaunchedEffect(link) { if (link != null) { nav.navigate(connectRoute(link)); onLinkTaken() } }
     // a notification's message: straight to it
     LaunchedEffect(open) { if (open != null && index.hasMail) { nav.navigate(MailRoutes.message(open.mailbox, open.uid)); onOpenTaken() } }
+    // the active account's invite box (hearthd 0.113.0); a suite without the abilities shows none
+    val invites = if (index.hasInvites) acct.invites else null
     val tabs = buildList {
         if (index.hasMail) add(Tab(MailRoutes.LIST, "Mail", Icons.Default.Email))
         if (index.hasDrive) add(Tab("drive", "Drive", Icons.Default.Folder))
         if (index.hasNotes) add(Tab(NotesRoutes.LIST, "Notes", Icons.AutoMirrored.Filled.Note))
         if (index.hasSearch) add(Tab("search", "Search", Icons.Default.Search))
-        if (index.hasChat) add(Tab("chat", "Chat", Icons.AutoMirrored.Filled.Chat))
+        add(Tab("chat", "Chat", Icons.AutoMirrored.Filled.Chat))
         add(Tab("settings", "Settings", Icons.Default.Settings))
     }
     val backStack by nav.currentBackStackEntryAsState()
@@ -145,10 +152,10 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
         },
     ) { padding ->
         NavHost(nav, startDestination = tabs.first().route, modifier = Modifier.padding(padding).consumeWindowInsets(padding)) {
-            if (index.hasMail) mailGraph(nav, acct.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null, accountControl = accountControl,
+            if (index.hasMail) mailGraph(nav, acct.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null, accountControl = accountControl, invites = invites,
                 onViewAttachment = { mailbox, uid, a -> nav.navigate("mail/attachment/${Uri.encode(mailbox)}/$uid/${a.index}?name=${Uri.encode(a.name ?: "")}&type=${Uri.encode(a.type ?: "")}") })
             if (index.hasDrive) {
-                composable("drive") { DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") }) }
+                composable("drive") { DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, invites = invites, onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") }) }
                 composable("drive/view/{id}?name={name}&kind={kind}", arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("name") { type = NavType.StringType; defaultValue = "" }, navArgument("kind") { type = NavType.StringType; defaultValue = "" })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0L
                     val name = entry.arguments?.getString("name")?.ifBlank { "file" } ?: "file"
@@ -167,7 +174,7 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                 composable("drive/folder/{id}?name={name}", arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("name") { type = NavType.StringType; defaultValue = "" })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0L
                     val name = entry.arguments?.getString("name")?.ifBlank { "Folder" } ?: "Folder"
-                    DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, startAt = hearth.android.feature.drive.Crumb(id, name),
+                    DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, startAt = hearth.android.feature.drive.Crumb(id, name), invites = invites,
                         onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") })
                 }
                 composable(DRIVE_PICK) {
@@ -186,7 +193,7 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                     fetch = { into, progress -> acct.mail.attachmentBytes(mailbox, uid, n, into, progress) }, onBack = { nav.popBackStack() },
                     onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), type) })
             }
-            if (index.hasNotes) notesGraph(nav, acct.notes)
+            if (index.hasNotes) notesGraph(nav, acct.notes, invites)
             if (index.hasSearch) composable("search") {
                 val scope = rememberCoroutineScope()
                 SearchScreen(graph, onOpen = { t ->
@@ -208,10 +215,10 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                         }
                         is SearchTarget.Web -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(t.url))) }
                     }
-                })
+                }, invites = invites)
             }
-            if (index.hasChat) composable("chat") { ChatScreen(acct.chat) }
-            composable("settings") { SettingsScreen(graph, acct, onAbout = { nav.navigate("about") }, onModifyDomains = { nav.navigate(ACCOUNTS) }) }
+            composable("chat") { ChatScreen(invites = invites) }
+            composable("settings") { SettingsScreen(graph, acct, onAbout = { nav.navigate("about") }, onModifyDomains = { nav.navigate(ACCOUNTS) }, invites = invites) }
             composable(ACCOUNTS) {
                 val scope = rememberCoroutineScope()
                 ModifyDomainsScreen(rows, onBack = { nav.popBackStack() }, onAttach = { nav.navigate(ATTACH) }, onSwitch = { graph.switchTo(it) },

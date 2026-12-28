@@ -43,9 +43,11 @@ fun NavGraphBuilder.mailGraph(
     onViewAttachment: ((mailbox: String, uid: Long, attachment: MailAttachment) -> Unit)? = null,
     /** The app's account switcher, shown right of the folder's name in the list's bar; null: none. */
     accountControl: (@androidx.compose.runtime.Composable (androidx.compose.ui.Modifier) -> Unit)? = null,
+    /** The active account's invite box, shown under the list's title; null: none (a suite without invites). */
+    invites: hearth.android.core.ui.InviteBoxModel? = null,
 ) {
     composable(MailRoutes.LIST) {
-        MailListScreen(repo, onOpen = { mailbox, uid -> nav.navigate(MailRoutes.message(mailbox, uid)) }, onCompose = { nav.navigate(MailRoutes.compose()) }, onOutbox = { nav.navigate(MailRoutes.OUTBOX) }, accountControl = accountControl)
+        MailListScreen(repo, onOpen = { mailbox, uid -> nav.navigate(MailRoutes.message(mailbox, uid)) }, onCompose = { nav.navigate(MailRoutes.compose()) }, onOutbox = { nav.navigate(MailRoutes.OUTBOX) }, accountControl = accountControl, invites = invites)
     }
     composable(MailRoutes.OUTBOX) { OutboxScreen(repo, onBack = { nav.popBackStack() }, enqueueSend = enqueueSend) }
     composable(MailRoutes.MESSAGE, arguments = listOf(navArgument("mailbox") { type = NavType.StringType }, navArgument("uid") { type = NavType.LongType })) { entry ->

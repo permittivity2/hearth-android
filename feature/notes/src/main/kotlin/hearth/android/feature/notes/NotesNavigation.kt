@@ -13,8 +13,8 @@ object NotesRoutes {
     fun note(id: Long) = "notes/$id"
 }
 
-fun NavGraphBuilder.notesGraph(nav: NavController, repo: NotesRepository) {
-    composable(NotesRoutes.LIST) { NotesListScreen(repo, onOpen = { nav.navigate(NotesRoutes.note(it)) }, onNew = { nav.navigate(NotesRoutes.NEW) }) }
+fun NavGraphBuilder.notesGraph(nav: NavController, repo: NotesRepository, invites: hearth.android.core.ui.InviteBoxModel? = null) {
+    composable(NotesRoutes.LIST) { NotesListScreen(repo, onOpen = { nav.navigate(NotesRoutes.note(it)) }, onNew = { nav.navigate(NotesRoutes.NEW) }, invites = invites) }
     composable(NotesRoutes.NEW) { NoteScreen(repo, null, onBack = { nav.popBackStack() }) }
     composable(NotesRoutes.NOTE, arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
         NoteScreen(repo, entry.arguments?.getLong("id"), onBack = { nav.popBackStack() })
