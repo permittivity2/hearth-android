@@ -129,6 +129,17 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   calendar-suggestions for that message alone (`uid` + `mailbox`); uploads and Save to Drive send `on_conflict=rename`,
   so the suite numbers a taken name at the moment it writes ("a (2).jpg") and the drive's upload says which files got
   a new name (an older suite: the app numbers the name itself, as before).
+- **0.13.0** (hearthd 0.124.0+): **HTML mail the way Roundcube shows it** (Gardner's preference). Nothing remote is
+  fetched until you allow it: remote images become neutral boxes of their declared size (the layout holds), remote
+  style sheets, `@import`, CSS `url()`s, web fonts, `srcset`, posters and `background=` are held back, a
+  Content-Security-Policy and the WebView's request filter refuse whatever slips past, tracking pixels never load. An
+  amber banner "To protect your privacy remote content has been blocked." with **Allow** and a menu (Allow once /
+  Always allow from <sender>) shows only when something was blocked. **Settings > Mail on this phone > Remote content**:
+  Never / From my contacts (the suite's contacts) / From trusted senders (the default) / Always; **Trusted senders** to
+  review and remove; **Show messages as** HTML or plain text. Under the sender: **Details** (To, Cc, Reply-To, the date),
+  **Headers** (every header field the suite gives) and **Plain text / HTML** for that message. The mail's own dark-mode
+  CSS is turned off (it painted white text on the light card on a dark phone). An outside link first shows where it
+  goes (the host, large) and opens without `utm_*`, `fbclid`, `gclid`, `mc_eid`, ... (**Open as is** keeps them).
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

@@ -16,7 +16,7 @@ class HtmlMailTest {
         val p = HtmlMail.prepare("""<p onclick="steal()">Hi</p><script>alert(1)</script><iframe src="https://x.example/"></iframe><a href="javascript:alert(2)">x</a><form action="https://x"><input></form><meta http-equiv="refresh" content="0;url=https://x">""")
         assertFalse(p.html.contains("<script", true)); assertFalse(p.html.contains("alert(1)"))
         assertFalse(p.html.contains("<iframe", true)); assertFalse(p.html.contains("onclick", true))
-        assertFalse(p.html.contains("javascript:", true)); assertFalse(p.html.contains("<form", true)); assertFalse(p.html.contains("http-equiv", true))
+        assertFalse(p.html.contains("javascript:", true)); assertFalse(p.html.contains("<form", true)); assertFalse(p.html.contains("refresh", true))
         assertTrue(p.html.contains("<p>Hi</p>"))
     }
 

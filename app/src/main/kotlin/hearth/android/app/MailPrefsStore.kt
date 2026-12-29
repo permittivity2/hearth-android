@@ -32,7 +32,13 @@ class MailPrefsStore(private val prefs: SharedPreferences, private val baseDomai
     override fun swipeLeft() = hearth.android.feature.mail.SwipeKind.of(prefs.getString("swipe|left", null), hearth.android.feature.mail.SwipeKind.TRASH)
     override fun setSwipe(right: hearth.android.feature.mail.SwipeKind, left: hearth.android.feature.mail.SwipeKind) { prefs.edit().putString("swipe|right", right.key).putString("swipe|left", left.key).commit() }
 
-    /** The senders whose images load (Settings lists them). */
+    override fun remotePolicy() = hearth.android.feature.mail.RemotePolicy.of(prefs.getString(k("remote"), null))
+    override fun setRemotePolicy(p: hearth.android.feature.mail.RemotePolicy) { prefs.edit().putString(k("remote"), p.key).commit() }
+    override fun trustedSenders(): List<String> = imageSenders()
+    override fun showAs() = hearth.android.feature.mail.ShowAs.of(prefs.getString(k("showas"), null))
+    override fun setShowAs(v: hearth.android.feature.mail.ShowAs) { prefs.edit().putString(k("showas"), v.key).commit() }
+
+    /** The trusted senders: their remote content loads (Settings lists them). */
     fun imageSenders(): List<String> = prefs.getStringSet(k("images"), emptySet()).orEmpty().sorted()
 
     fun forget() { prefs.edit().apply { prefs.all.keys.filter { it.startsWith("$baseDomain|") }.forEach { remove(it) } }.apply() }

@@ -12,6 +12,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.Animatable
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.MarkEmailRead
@@ -604,6 +610,7 @@ fun MessageScreen(
     var moveSheet by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
     var blockSheet by remember { mutableStateOf(false) }
+    var linkSheet by remember { mutableStateOf<LinkCheck.Checked?>(null) }
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     // a tap on a link of the text: the suite's own footer links in the app, the suite's other pages in the app, the rest in the browser
     val onLink: (String) -> Unit = { url ->
@@ -611,7 +618,12 @@ fun MessageScreen(
             is MailLink.Block -> if (repo.canBlock) blockSheet = true else onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
             is MailLink.AddToCalendar -> state.message?.let { m -> onAddToCalendar?.invoke(m) } ?: onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
             is MailLink.Suite -> onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
-            is MailLink.External -> if (l.url.startsWith("mailto:", ignoreCase = true)) onReply(ComposeSeed(to = MailLinks.mailtoAddress(l.url), subject = MailLinks.mailtoSubject(l.url).orEmpty())) else runCatching { uriHandler.openUri(l.url) }
+            is MailLink.External -> when {
+                l.url.startsWith("mailto:", ignoreCase = true) -> onReply(ComposeSeed(to = MailLinks.mailtoAddress(l.url), subject = MailLinks.mailtoSubject(l.url).orEmpty()))
+                // 0.13.0: the real destination first, tracking parameters off the address that opens
+                l.url.startsWith("http:", true) || l.url.startsWith("https:", true) -> linkSheet = LinkCheck.check(l.url)
+                else -> runCatching { uriHandler.openUri(l.url) }
+            }
         }
     }
 
@@ -680,6 +692,7 @@ fun MessageScreen(
                 m == null -> {}
                 else -> MessageBody(m, saving = state.saving + state.opening, onSave = { att -> vm.save(att) }, onOpen = openAttachment, onView = onView, onLink = onLink,
                     imagesOn = state.imagesOn, onLoadImages = { vm.loadImages() }, onAlwaysImages = { vm.alwaysImages() },
+                    asText = state.asText, onToggleText = { vm.toggleText() },
                     part = { a -> vm.partBytes(a) }, cidPart = { u -> vm.cidPart(u) },
                     toDrive = state.toDrive, onSaveToDrive = if (vm.savesToDrive) ({ list -> vm.saveToDrive(list) }) else null, driveFolder = vm.attachmentFolder)
             }
@@ -690,6 +703,7 @@ fun MessageScreen(
     if (blockSheet) state.message?.let { m ->
         BlockFromMessageSheet(repo, MailLink.blockable(m, state.rules), onDismiss = { blockSheet = false }, onManage = onManageBlocked?.let { go -> { blockSheet = false; go() } })
     }
+    linkSheet?.let { c -> ExternalLinkSheet(c, onOpen = { url -> linkSheet = null; runCatching { uriHandler.openUri(url) } }, onDismiss = { linkSheet = null }) }
     if (moveSheet) ModalBottomSheet(onDismissRequest = { moveSheet = false }) {
         FolderList(state.mailboxes.filter { it.name != mailbox }, "") { moveSheet = false; vm.moveTo(it) }
     }
@@ -700,6 +714,7 @@ private fun MessageBody(
     m: MailMessage, saving: Set<Int>, onSave: (hearth.android.core.api.MailAttachment) -> Unit, onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null, onLink: (String) -> Unit = {},
     onOpen: (hearth.android.core.api.MailAttachment) -> Unit = onSave,
     imagesOn: Boolean = false, onLoadImages: () -> Unit = {}, onAlwaysImages: (() -> Unit)? = null,
+    asText: Boolean = false, onToggleText: () -> Unit = {},
     part: suspend (hearth.android.core.api.MailAttachment) -> ByteArray? = { null }, cidPart: suspend (String) -> Pair<String, ByteArray>? = { null },
     toDrive: Map<Int, Float> = emptyMap(), onSaveToDrive: ((List<hearth.android.core.api.MailAttachment>) -> Unit)? = null, driveFolder: String = MailPrefs.DEFAULT_ATTACHMENT_FOLDER,
 ) {
@@ -709,16 +724,13 @@ private fun MessageBody(
     // the WebView could not show the page (0.10.0): the text instead, with why, never Chromium's error page
     var htmlFailed by remember(m.uid, m.mailbox) { mutableStateOf<String?>(null) }
     // 0.12.0: the suite's `inline` + `content_id` decide (hearthd 0.124.0); such a part is shown in place, never listed
-    val htmlShown = prepared != null && htmlFailed == null
+    val htmlShown = prepared != null && htmlFailed == null && !asText
     val inlineShown = remember(prepared, m.attachments, htmlFailed) { if (htmlShown) HtmlMail.shownInline(prepared, m.attachments) else HtmlMail.shownUnderText(m, htmlShown = false) }
     val listed = m.attachments.filter { it.index !in inlineShown }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(m.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(12.dp))
-        HeaderLine("From", m.from)
-        HeaderLine("To", m.to)
-        HeaderLine("Cc", m.cc)
-        HeaderLine("Date", formatStampLong(m.date))
+        MessageHeader(m, htmlAvailable = prepared != null && htmlFailed == null, asText = asText, onToggleText = onToggleText)
         if (listed.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -754,9 +766,10 @@ private fun MessageBody(
         Spacer(Modifier.height(12.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Spacer(Modifier.height(12.dp))
-        if (prepared != null && htmlFailed == null) {
-            if (!imagesOn && prepared.remoteImages > 0) {
-                RemoteImagesBar(prepared.remoteImages, m.fromAddress ?: MailRepository.addressOf(m.from), onLoad = onLoadImages, onAlways = onAlwaysImages)
+        if (prepared != null && htmlFailed == null && !asText) {
+            // Roundcube's banner (0.13.0): only when this rendering really held remote content back
+            if (prepared.blocked) {
+                RemoteContentBanner(m.fromAddress ?: MailRepository.addressOf(m.from), onAllowOnce = onLoadImages, onAlways = onAlwaysImages)
                 Spacer(Modifier.height(8.dp))
             }
             HtmlMailView(prepared, loadImages = imagesOn, onLink = onLink, part = cidPart, onFailed = { why -> htmlFailed = why })
@@ -769,9 +782,92 @@ private fun MessageBody(
             val inline = remember(m, htmlFailed) { HtmlMail.inlineImages(m, htmlShown = false) }
             if (inline.isNotEmpty()) { Spacer(Modifier.height(8.dp)); InlineImages(inline, bytes = part, onOpen = { a -> if (onView != null) onView(a) else onOpen(a) }) }
             htmlFailed?.let { why -> Text("Shown as text: the HTML of this message could not be shown ($why).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp)) }
-            if (m.textFrom == "html" && prepared == null) Text("Shown as text: the message was HTML, and this suite answers its text only.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+            if (m.textFrom == "html" && prepared == null && !asText) Text("Shown as text: the message was HTML, and this suite answers its text only.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
         }
         Spacer(Modifier.height(48.dp))
+    }
+}
+
+/**
+ * The header as Roundcube shows it (0.13.0): "From <sender> on <date>", then Details (To, Cc, Reply-To, the date
+ * whole), Headers (the message's header lines) and the Plain text / HTML switch for this message.
+ */
+@Composable
+private fun MessageHeader(m: MailMessage, htmlAvailable: Boolean, asText: Boolean, onToggleText: () -> Unit) {
+    var details by remember(m.uid, m.mailbox) { mutableStateOf(false) }
+    var headers by remember(m.uid, m.mailbox) { mutableStateOf(false) }
+    val sender = m.from?.takeIf { it.isNotBlank() } ?: "(no sender)"
+    Text(buildString { append("From "); append(sender.substringBefore(" <").trim('"').ifBlank { sender }); m.date?.let { append(" on "); append(formatStampLong(it)) } },
+        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("message-from-line"))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        HeaderLink(if (details) "Hide details" else "Details", Icons.Default.Email, "header-details") { details = !details }
+        HeaderLink("Headers", Icons.Default.Info, "header-headers") { headers = true }
+        if (htmlAvailable) HeaderLink(if (asText) "HTML" else "Plain text", Icons.AutoMirrored.Filled.Notes, "header-astext", onToggleText)
+    }
+    if (details) Column(Modifier.padding(start = 4.dp, bottom = 4.dp).testTag("header-details-box")) {
+        HeaderLine("From", m.from)
+        HeaderLine("To", m.to)
+        HeaderLine("Cc", m.cc)
+        HeaderLine("Reply-To", m.replyTo)
+        HeaderLine("Date", formatStampLong(m.date))
+    }
+    if (headers) AlertDialog(
+        onDismissRequest = { headers = false },
+        title = { Text("Headers") },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).testTag("headers-box")) {
+                val raw = m.headers?.takeIf { it.isNotBlank() }
+                if (raw != null) SelectionContainer { Text(raw, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)) }
+                else {
+                    SelectionContainer {
+                        Text(MailHeaders.lines(m).joinToString("\n") { (k, v) -> "$k: $v" }, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("These are the header lines your suite gives the app. The full header block (Received, DKIM, ...) is not given yet.",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { headers = false }) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun HeaderLink(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tag: String, onClick: () -> Unit) {
+    Row(Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onClick).padding(end = 12.dp, top = 8.dp, bottom = 8.dp).testTag(tag), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(label, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/**
+ * Before an outside link opens (0.13.0): where it really goes (the host, large), the address that opens with the
+ * tracking parameters taken off (which ones, said), and Open / Open as is / Cancel.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExternalLinkSheet(c: LinkCheck.Checked, onOpen: (String) -> Unit, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp).testTag("link-sheet")) {
+            Text("Open this link?", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(10.dp))
+            Text("It goes to", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(c.host.ifBlank { "(no address)" }, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.testTag("link-host"))
+            if (!c.secure) Text("Not encrypted (http).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.height(8.dp))
+            Text(c.cleaned, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("link-cleaned"))
+            if (c.removed.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text("Tracking taken off: ${c.removed.joinToString(", ")}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("link-removed"))
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss, modifier = Modifier.testTag("link-cancel")) { Text("Cancel") }
+                if (c.removed.isNotEmpty()) TextButton(onClick = { onOpen(c.original) }, modifier = Modifier.testTag("link-open-as-is")) { Text("Open as is") }
+                androidx.compose.material3.Button(onClick = { onOpen(c.cleaned) }, modifier = Modifier.testTag("link-open")) { Text("Open") }
+            }
+        }
     }
 }
 

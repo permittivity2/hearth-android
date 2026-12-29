@@ -19,11 +19,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,12 +73,18 @@ fun HtmlMailView(prepared: HtmlMail.Prepared, loadImages: Boolean, onLink: (Stri
                  /** The page could not be shown (the main document failed): the screen falls back to the text. */
                  onFailed: (String) -> Unit = {},
                  /** The page finished: its content height in CSS pixels and its title (tests). */
-                 onShown: (Int, String?) -> Unit = { _, _ -> }) {
+                 onShown: (Int, String?) -> Unit = { _, _ -> },
+                 /**
+                  * Every request the page makes, with the filter's verdict, before it is answered (0.13.0: the tests count
+                  * what would leave the phone). A non-null answer is used instead of the network (tests only).
+                  */
+                 onRequest: (String, HtmlMail.Intercept) -> WebResourceResponse? = { _, _ -> null }) {
     val failed by rememberUpdatedState(onFailed)
     val done by rememberUpdatedState(onShown)
     val link by rememberUpdatedState(onLink)
     val fetch by rememberUpdatedState(part)
     val images by rememberUpdatedState(loadImages)
+    val requested by rememberUpdatedState(onRequest)
     val darkSkin = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val lightPage = prepared.ownColours && darkSkin
     AndroidView(
@@ -108,13 +117,16 @@ fun HtmlMailView(prepared: HtmlMail.Prepared, loadImages: Boolean, onLink: (Stri
                     }
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                         val url = request.url.toString()
-                        return when (HtmlMail.intercept(url, request.isForMainFrame, images)) {
+                        val verdict = HtmlMail.intercept(url, request.isForMainFrame, images)
+                        requested(url, verdict)?.let { return it }
+                        HtmlMailProbe.observer?.invoke(url, verdict)?.let { return it }
+                        return when (verdict) {
                             HtmlMail.Intercept.PASS -> null
                             HtmlMail.Intercept.CID -> {
                                 val got = runCatching { runBlocking { fetch(url) } }.getOrNull()
                                 if (got != null) WebResourceResponse(got.first, null, ByteArrayInputStream(got.second)) else empty()
                             }
-                            // nothing leaves the phone for a mail until its images are loaded (tracking, remote style sheets, fonts)
+                            // nothing leaves the phone for a mail until its remote content is allowed (images, style sheets, fonts)
                             HtmlMail.Intercept.EMPTY -> empty()
                         }
                     }
@@ -125,6 +137,7 @@ fun HtmlMailView(prepared: HtmlMail.Prepared, loadImages: Boolean, onLink: (Stri
                         if (request.isForMainFrame) failed("HTTP ${errorResponse.statusCode}")
                     }
                     override fun onPageFinished(view: WebView, url: String?) {
+                        HtmlMailProbe.shown.incrementAndGet()
                         // the height comes with the first layout after the load: asked a few times, then said as it is
                         var tries = 0
                         fun report() { if (view.contentHeight > 0 || ++tries >= 25) done(view.contentHeight, view.title) else view.postDelayed({ report() }, 200) }
@@ -143,26 +156,45 @@ fun HtmlMailView(prepared: HtmlMail.Prepared, loadImages: Boolean, onLink: (Stri
     )
 }
 
+/**
+ * The device tests' window into every mail page the app shows (0.13.0): each request with the filter's verdict (an
+ * answer given here replaces the network), and how many pages finished. Null in the app.
+ */
+object HtmlMailProbe {
+    @Volatile var observer: ((String, HtmlMail.Intercept) -> WebResourceResponse?)? = null
+    val shown = java.util.concurrent.atomic.AtomicInteger(0)
+}
+
 private fun empty() = WebResourceResponse("text/plain", "utf-8", 200, "OK", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
-/** The bar over a mail whose remote images are held back: how many, Load images, and Always for this sender. */
+/**
+ * Roundcube's banner (0.13.0) above a mail whose remote content was blocked: amber, "To protect your privacy remote
+ * content has been blocked.", an Allow button (once) and beside it a small menu: Allow once / Always allow from <sender>.
+ */
 @Composable
-fun RemoteImagesBar(count: Int, sender: String?, onLoad: () -> Unit, onAlways: (() -> Unit)?) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 12.dp, vertical = 6.dp).testTag("images-bar")) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.width(8.dp))
-            Text(if (count == 1) "1 remote image is hidden: loading it tells the sender you read this." else "$count remote images are hidden: loading them tells the sender you read this.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onLoad, modifier = Modifier.testTag("load-images")) { Text("Load images") }
-            // 0.11.0: two lines that wrap on a phone ("Always from" alone had been all of it that fit)
-            if (onAlways != null && sender != null) TextButton(onClick = onAlways, modifier = Modifier.weight(1f).testTag("always-images")) {
-                Column {
-                    Text("Always show images", maxLines = 1)
-                    Text("from $sender", style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
+fun RemoteContentBanner(sender: String?, onAllowOnce: () -> Unit, onAlways: (() -> Unit)?) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val bg = if (dark) Color(0xFF8C7433) else Color(0xFFFFF3CD)
+    val fg = if (dark) Color(0xFFFFF8E6) else Color(0xFF5C4400)
+    val button = if (dark) Color(0xFF1F5F8B) else Color(0xFF1F6FA8)
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(bg).padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp).testTag("remote-banner"),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.Warning, null, tint = fg.copy(alpha = 0.85f))
+        Spacer(Modifier.width(10.dp))
+        Text("To protect your privacy remote content has been blocked.", style = MaterialTheme.typography.bodyMedium, color = fg, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(6.dp))
+        Box {
+            Row(Modifier.clip(RoundedCornerShape(4.dp)).background(button), verticalAlignment = Alignment.CenterVertically) {
+                Text("Allow", color = Color.White, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.clickable(onClick = onAllowOnce).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp).testTag("allow-remote"))
+                Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.4f)))
+                Icon(Icons.Default.ArrowDropDown, "More ways to allow", tint = Color.White,
+                    modifier = Modifier.clickable { menu = true }.padding(horizontal = 4.dp, vertical = 6.dp).testTag("allow-menu"))
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Allow once") }, onClick = { menu = false; onAllowOnce() }, modifier = Modifier.testTag("allow-once"))
+                if (onAlways != null && sender != null) DropdownMenuItem(text = { Text("Always allow from $sender") }, onClick = { menu = false; onAlways() }, modifier = Modifier.testTag("allow-always"))
             }
         }
     }

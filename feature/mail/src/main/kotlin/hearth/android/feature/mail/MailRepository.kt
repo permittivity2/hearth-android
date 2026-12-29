@@ -49,7 +49,18 @@ class MailRepository(
     book: IdentityBook? = null,
     /** What the screens remember for this account on the phone (0.9.0): the list's filter, image senders, the attachment folder. */
     val prefs: MailPrefs = InMemoryMailPrefs(),
+    /** 0.13.0: whether an address is in the suite's contacts (Remote content "from my contacts"); false when it cannot say. */
+    private val contactLookup: suspend (String) -> Boolean = { false },
 ) {
+    private val contactAnswers = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    /** [contactLookup], asked once per address while this account's mail lives; a failure is "not a contact" and asked again next time. */
+    suspend fun isContact(address: String): Boolean {
+        val a = address.trim().lowercase()
+        if (a.isEmpty()) return false
+        contactAnswers[a]?.let { return it }
+        return runCatching { contactLookup(a) }.getOrNull()?.also { contactAnswers[a] = it } ?: false
+    }
+
     /** The From menu's list, asked once per account (the app hands the account's own book in, so it outlives a screen). */
     val identities: IdentityBook = book ?: IdentityBook { if (index().hasMailIdentities) apiCall { client.api.mailIdentities() } else null }
 

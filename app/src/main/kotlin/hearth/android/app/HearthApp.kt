@@ -107,7 +107,15 @@ class AccountGraph internal constructor(
     }
     /** What the mail screens remember for this account on the phone (0.9.0). */
     val mailPrefs: MailPrefsStore by lazy { MailPrefsStore(app.getSharedPreferences("hearth-mail-prefs", android.content.Context.MODE_PRIVATE), baseDomain) }
-    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive, account = { _address.value.takeIf { '@' in it } }, book = identityBook, prefs = mailPrefs)
+    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive, account = { _address.value.takeIf { '@' in it } }, book = identityBook, prefs = mailPrefs,
+        contactLookup = ::isContact)
+    private var contactsApi: hearth.android.feature.contacts.ContactsApi? = null
+    /** Remote content "from my contacts" (0.13.0): the sender's address searched in the suite's contacts (contacts-list q=). */
+    private suspend fun isContact(address: String): Boolean {
+        if (!_index.value.has(hearth.android.core.api.Abilities.Ids.CONTACTS_LIST)) return false
+        val api = contactsApi ?: hearth.android.feature.contacts.ContactsApi.of(client()).also { contactsApi = it }
+        return api.list(q = address, limit = 50).items.any { c -> hearth.android.feature.mail.RemoteContent.matches(address, c.emails.map { it.value } + listOfNotNull(c.email)) }
+    }
     /** Save to Drive's bridge (0.9.0). */
     val driveSaver: AppDriveSaver by lazy { AppDriveSaver({ drive }, app.cacheDir) }
     val drive: DriveRepository get() = DriveRepository(client(), { _index.value }, driveCache)

@@ -75,6 +75,11 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
     androidx.compose.runtime.LaunchedEffect(acct.baseDomain) { acct.refreshAccount() }
     var folderDialog by remember { mutableStateOf(false) }
     var sendersDialog by remember { mutableStateOf(false) }
+    var remoteDialog by remember { mutableStateOf(false) }
+    var remotePolicy by remember { mutableStateOf(acct.mailPrefs.remotePolicy()) }
+    var showAs by remember { mutableStateOf(acct.mailPrefs.showAs()) }
+    var showAsMenu by remember { mutableStateOf(false) }
+    var sendersCount by remember { mutableStateOf(acct.mailPrefs.imageSenders().size) }
     var attachmentFolder by remember(acct.baseDomain) { mutableStateOf(acct.mailPrefs.attachmentFolder()) }
     var swipeDialog by remember { mutableStateOf(false) }
     var swipeRight by remember { mutableStateOf(acct.mailPrefs.swipeRight()) }
@@ -116,10 +121,17 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
                     modifier = Modifier.clickable { folderDialog = true }.testTag("settings-attachment-folder"))
                 ListRow("Swipe actions: right ${swipeRight.label.lowercase()}, left ${swipeLeft.label.lowercase()}", subtitle = "What a swipe on a message in the list does. Stop part way to be asked; swipe across to do it at once (with Undo).",
                     modifier = Modifier.clickable { swipeDialog = true }.testTag("settings-swipe"))
-                val senders = acct.mailPrefs.imageSenders()
-                ListRow(if (senders.isEmpty()) "Remote images: asked each time" else "Remote images load from ${senders.size} sender${if (senders.size == 1) "" else "s"}",
-                    subtitle = "A mail's remote images stay hidden until you load them (they tell the sender you read it); \"Always show images\" adds a sender here.",
-                    modifier = Modifier.clickable(enabled = senders.isNotEmpty()) { sendersDialog = true })
+                // 0.13.0: Roundcube's "Allow remote resources (images, styles)" and its trusted senders
+                ListRow("Remote content: ${remotePolicy.label.lowercase()}", subtitle = "When remote images, styles and fonts load without asking (they tell the sender you opened the mail).",
+                    modifier = Modifier.clickable { remoteDialog = true }.testTag("settings-remote"))
+                ListRow(if (sendersCount == 0) "Trusted senders: none yet" else "Trusted senders: $sendersCount",
+                    subtitle = "Senders whose remote content loads (\"Always allow from\" on a mail adds one). Tap to review or remove them.",
+                    modifier = Modifier.clickable(enabled = sendersCount > 0) { sendersDialog = true }.testTag("settings-trusted"))
+                Box { ListRow("Show messages as: ${showAs.label}", subtitle = "HTML as the sender made it, or its plain text. Each message has a switch too.",
+                        modifier = Modifier.clickable { showAsMenu = true }.testTag("settings-showas"))
+                    DropdownMenu(expanded = showAsMenu, onDismissRequest = { showAsMenu = false }) {
+                        hearth.android.feature.mail.ShowAs.entries.forEach { v -> DropdownMenuItem(text = { Text(v.label) }, onClick = { showAsMenu = false; acct.mailPrefs.setShowAs(v); showAs = acct.mailPrefs.showAs() }) }
+                    } }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
 
@@ -169,7 +181,8 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
     }
     if (folderDialog) AttachmentFolderDialog(acct, current = attachmentFolder, onDone = { p -> if (p != null) { acct.mailPrefs.setAttachmentFolder(p); attachmentFolder = acct.mailPrefs.attachmentFolder() }; folderDialog = false })
     if (swipeDialog) SwipeActionsDialog(swipeRight, swipeLeft, onDone = { r, l -> if (r != null && l != null) { acct.mailPrefs.setSwipe(r, l); swipeRight = acct.mailPrefs.swipeRight(); swipeLeft = acct.mailPrefs.swipeLeft() }; swipeDialog = false })
-    if (sendersDialog) ImageSendersDialog(acct.mailPrefs, onDone = { sendersDialog = false })
+    if (sendersDialog) ImageSendersDialog(acct.mailPrefs, onDone = { sendersDialog = false; sendersCount = acct.mailPrefs.imageSenders().size })
+    if (remoteDialog) RemoteContentDialog(remotePolicy, onDone = { p -> if (p != null) { acct.mailPrefs.setRemotePolicy(p); remotePolicy = acct.mailPrefs.remotePolicy() }; remoteDialog = false })
     if (confirmSignOut) ConfirmDialog("Sign out?", "The app's tokens are revoked at ${session?.baseDomain} and forgotten here, with this account's copy of the lists and its outbox. Nothing of your mail, files or notes is on this phone except what you downloaded.", "Sign out",
         onConfirm = { confirmSignOut = false; scope.launch { graph.detach(acct.baseDomain) } }, onDismiss = { confirmSignOut = false }, destructive = true)
 }
@@ -242,17 +255,17 @@ fun AttachmentFolderDialog(acct: AccountGraph, current: String, onDone: (String?
     )
 }
 
-/** The senders whose remote images load without asking; each can be taken off. */
+/** The trusted senders: their remote content loads without asking; each can be taken off. */
 @Composable
 fun ImageSendersDialog(prefs: hearth.android.app.MailPrefsStore, onDone: () -> Unit) {
     var list by remember { mutableStateOf(prefs.imageSenders()) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDone,
-        title = { Text("Images load from") },
+        title = { Text("Trusted senders") },
         text = {
             Column(Modifier.height(300.dp).verticalScroll(rememberScrollState())) {
-                if (list.isEmpty()) Text("No sender: every mail asks.")
-                list.forEach { a -> Row(verticalAlignment = Alignment.CenterVertically) { Text(a, modifier = Modifier.weight(1f), maxLines = 1); androidx.compose.material3.TextButton(onClick = { prefs.forgetImages(a); list = prefs.imageSenders() }) { Text("Remove") } } }
+                if (list.isEmpty()) Text("No sender yet: \"Always allow from <sender>\" on a mail adds one.")
+                list.forEach { a -> Row(verticalAlignment = Alignment.CenterVertically) { Text(a, modifier = Modifier.weight(1f), maxLines = 1); androidx.compose.material3.TextButton(onClick = { prefs.forgetImages(a); list = prefs.imageSenders() }, modifier = Modifier.testTag("trusted-remove-$a")) { Text("Remove") } } }
             }
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = onDone) { Text("Done") } },
@@ -289,5 +302,36 @@ fun SwipeActionsDialog(right: hearth.android.feature.mail.SwipeKind, left: heart
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { onDone(r, l) }, modifier = Modifier.testTag("swipe-save")) { Text("Save") } },
         dismissButton = { Row { androidx.compose.material3.TextButton(onClick = { onDone(hearth.android.feature.mail.SwipeKind.ARCHIVE, hearth.android.feature.mail.SwipeKind.TRASH) }) { Text("Default") }; androidx.compose.material3.TextButton(onClick = { onDone(null, null) }) { Text("Cancel") } } },
+    )
+}
+
+/**
+ * Remote content (0.13.0, Roundcube's four levels): never; from my contacts (the suite's contacts, and the trusted
+ * senders); from trusted senders (the default; empty at first, so the same as never); always.
+ */
+@Composable
+fun RemoteContentDialog(current: hearth.android.feature.mail.RemotePolicy, onDone: (hearth.android.feature.mail.RemotePolicy?) -> Unit) {
+    var pick by remember { mutableStateOf(current) }
+    val about = mapOf(
+        hearth.android.feature.mail.RemotePolicy.NEVER to "Every mail asks.",
+        hearth.android.feature.mail.RemotePolicy.CONTACTS to "Senders in your contacts, and your trusted senders.",
+        hearth.android.feature.mail.RemotePolicy.TRUSTED to "Only senders you chose with \"Always allow from\".",
+        hearth.android.feature.mail.RemotePolicy.ALWAYS to "Every mail: senders learn when you open their mail.",
+    )
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { onDone(null) },
+        title = { Text("Remote content") },
+        text = {
+            Column {
+                hearth.android.feature.mail.RemotePolicy.entries.forEach { p ->
+                    Row(Modifier.fillMaxWidth().clickable { pick = p }.padding(vertical = 2.dp).testTag("remote-${p.key}"), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.RadioButton(selected = pick == p, onClick = { pick = p })
+                        Column { Text(p.label); Text(about[p].orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onDone(pick) }, modifier = Modifier.testTag("remote-save")) { Text("Save") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { onDone(null) }) { Text("Cancel") } },
     )
 }

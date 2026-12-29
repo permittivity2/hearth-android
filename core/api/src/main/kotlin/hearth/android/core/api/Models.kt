@@ -136,6 +136,12 @@ data class MailMessage(
     @SerialName("original_to") val originalTo: String? = null,
     /** hearthd 0.119.0: the masked address a reply goes out from by default (null: the own address). The From menu starts there. */
     @SerialName("reply_from") val replyFrom: String? = null,
+    /**
+     * 0.13.0: the message's whole header block as received, when a suite's mail-read carries it (none does yet,
+     * hearthd 0.125.0: an API gap); the Headers view shows it, else the fields above.
+     */
+    val headers: String? = null,
+    @SerialName("html_truncated") val htmlTruncated: Boolean? = null,
 )
 
 @Serializable

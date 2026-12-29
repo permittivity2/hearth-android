@@ -27,7 +27,7 @@ import hearth.android.feature.mail.HtmlMailView
 import hearth.android.feature.mail.InlineImages
 import hearth.android.feature.mail.MailRow
 import hearth.android.feature.mail.MessageMenu
-import hearth.android.feature.mail.RemoteImagesBar
+import hearth.android.feature.mail.RemoteContentBanner
 import hearth.android.feature.mail.SelectionBar
 import hearth.android.feature.mail.UnreadFilter
 import org.junit.Assert.assertEquals
@@ -99,18 +99,18 @@ class MailEnhancementsTest {
         compose.setContent {
             HearthTheme {
                 Column {
-                    if (!loaded && p.remoteImages > 0) RemoteImagesBar(p.remoteImages, "ann@example.com", onLoad = { loaded = true }, onAlways = { loaded = true })
+                    if (!loaded && p.blocked) RemoteContentBanner("ann@example.com", onAllowOnce = { loaded = true }, onAlways = { loaded = true })
                     HtmlMailView(p, loadImages = loaded, onLink = {}, part = { null })
                 }
             }
         }
         compose.waitUntil(10_000) { runCatching { compose.onNodeWithTag("html-mail").assertIsDisplayed() }.isSuccess }
-        compose.onNodeWithText("1 remote image is hidden", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Always show images").assertIsDisplayed()
-        compose.onNodeWithText("from ann@example.com").assertIsDisplayed()
-        compose.onNodeWithTag("load-images").performClick()
+        compose.onNodeWithText("To protect your privacy remote content has been blocked.").assertIsDisplayed()
+        compose.onNodeWithTag("allow-menu").performClick()
+        compose.onNodeWithText("Always allow from ann@example.com").assertIsDisplayed()
+        compose.onNodeWithTag("allow-once").performClick()
         assertTrue(loaded)
-        compose.onNodeWithTag("images-bar").assertDoesNotExist()
+        compose.onNodeWithTag("remote-banner").assertDoesNotExist()
     }
 
     @Test fun anInlineImageOfATextAnswerIsDrawnUnderTheText() {

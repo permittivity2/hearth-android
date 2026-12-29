@@ -2,7 +2,8 @@ package hearth.android.feature.mail
 
 /**
  * What the mail screens remember on this phone for one account (0.9.0): the list's All/Unread choice per folder, the
- * senders whose remote images load without asking, the drive folder attachments are saved to. The app keeps them in
+ * trusted senders whose remote content loads without asking, the drive folder attachments are saved to; since 0.13.0
+ * the remote-content policy and how messages show (HTML / plain text). The app keeps them in
  * its preferences per base domain; tests use [InMemoryMailPrefs].
  */
 interface MailPrefs {
@@ -19,6 +20,14 @@ interface MailPrefs {
     fun swipeRight(): SwipeKind = SwipeKind.ARCHIVE
     fun swipeLeft(): SwipeKind = SwipeKind.TRASH
     fun setSwipe(right: SwipeKind, left: SwipeKind) {}
+    /** 0.13.0: when remote content loads by itself (Settings > Remote content); "from trusted senders" unless set. */
+    fun remotePolicy(): RemotePolicy = RemotePolicy.DEFAULT
+    fun setRemotePolicy(p: RemotePolicy) {}
+    /** 0.13.0: the trusted senders ("Always allow from <sender>"), the same list [imagesAllowed] reads. */
+    fun trustedSenders(): List<String> = emptyList()
+    /** 0.13.0: messages shown as HTML (the default) or as plain text (Settings > Show messages as). */
+    fun showAs(): ShowAs = ShowAs.HTML
+    fun setShowAs(v: ShowAs) {}
 
     companion object {
         const val DEFAULT_ATTACHMENT_FOLDER = "Email Attachments"
@@ -45,6 +54,13 @@ class InMemoryMailPrefs : MailPrefs {
     override fun swipeRight() = right
     override fun swipeLeft() = left
     override fun setSwipe(right: SwipeKind, left: SwipeKind) { this.right = right; this.left = left }
+    private var policy = RemotePolicy.DEFAULT
+    private var show = ShowAs.HTML
+    override fun remotePolicy() = policy
+    override fun setRemotePolicy(p: RemotePolicy) { policy = p }
+    override fun trustedSenders() = senders.sorted()
+    override fun showAs() = show
+    override fun setShowAs(v: ShowAs) { show = v }
 }
 
 /**

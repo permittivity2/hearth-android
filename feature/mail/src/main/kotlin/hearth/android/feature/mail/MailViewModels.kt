@@ -397,8 +397,10 @@ data class MessageState(
     val mailboxes: List<Mailbox> = emptyList(),
     /** What a reply's From is chosen by: the suite's list once asked, the account's own address and domain before. */
     val rules: FromRules = FromRules.NONE,
-    /** This message's remote images are shown (tapped, or the sender is on the phone's list). */
+    /** This message's remote content is allowed (Allow tapped, or the Remote content setting lets this sender's load). */
     val imagesOn: Boolean = false,
+    /** 0.13.0: this message is shown as its plain text (Settings' default, or the Plain text / HTML switch). */
+    val asText: Boolean = false,
     /** Save to Drive (0.9.0): each attachment's progress, 0..1, while it goes. */
     val toDrive: Map<Int, Float> = emptyMap(),
     /** The last save to the drive: what went where; the snackbar offers Open in Drive. */
@@ -444,7 +446,15 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
             _state.update { it.copy(loading = true, error = null) }
             runCatching { repo.read(mailbox, uid) }
                 .onSuccess { m ->
-                    _state.update { it.copy(message = m, loading = false, imagesOn = it.imagesOn || runCatching { repo.prefs.imagesAllowed(m.fromAddress ?: MailRepository.addressOf(m.from)) }.getOrDefault(false)) }
+                    val first = _state.value.message == null
+                    val sender = m.fromAddress ?: MailRepository.addressOf(m.from)
+                    val policy = runCatching { repo.prefs.remotePolicy() }.getOrDefault(RemotePolicy.DEFAULT)
+                    val trusted = runCatching { repo.prefs.imagesAllowed(sender) }.getOrDefault(false)
+                    _state.update { it.copy(message = m, loading = false, imagesOn = it.imagesOn || RemoteContent.allowedWithoutContacts(policy, trusted),
+                        asText = if (first) runCatching { repo.prefs.showAs() == ShowAs.TEXT }.getOrDefault(false) else it.asText) }
+                    // "from my contacts": the suite's contacts are asked; a match lets the content load
+                    if (RemoteContent.asksContacts(policy, trusted) && sender != null && !_state.value.imagesOn)
+                        viewModelScope.launch { if (repo.isContact(sender)) _state.update { it.copy(imagesOn = true) } }
                     // read: the list and its badge change at once; the suite is told after (and the change undone if it refuses)
                     if (!m.flags.seen) { repo.setSeen(mailbox, mapOf(uid to false), true); _state.update { s -> s.copy(message = s.message?.copy(flags = s.message.flags.copy(seen = true))) } }
                 }
@@ -525,13 +535,17 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
 
     // ---- 0.9.0: images, inline parts, Save to Drive ----
 
+    /** Allow once (0.13.0): this message's remote content loads now; the next one asks again. */
     fun loadImages() { _state.update { it.copy(imagesOn = true) } }
-    /** Remote images of this sender load without asking from now on (on this phone, for this account). */
+    /** Always allow from <sender> (0.13.0): the sender becomes a trusted sender (on this phone, for this account) and this message's content loads. */
     fun alwaysImages() {
         val from = _state.value.message?.let { it.fromAddress ?: MailRepository.addressOf(it.from) } ?: return
         runCatching { repo.prefs.allowImages(from) }
-        _state.update { it.copy(imagesOn = true, notice = "Images from $from load from now on") }
+        val never = runCatching { repo.prefs.remotePolicy() == RemotePolicy.NEVER }.getOrDefault(false)
+        _state.update { it.copy(imagesOn = true, notice = if (never) "$from is a trusted sender; Remote content is set to Never in Settings" else "Remote content from $from loads from now on") }
     }
+    /** The Plain text / HTML switch (0.13.0): for this message only. */
+    fun toggleText() { _state.update { it.copy(asText = !it.asText) } }
 
     private val parts = java.util.concurrent.ConcurrentHashMap<Int, ByteArray>()
     /** One part's bytes (an inline image), fetched once and kept while the screen lives. */
