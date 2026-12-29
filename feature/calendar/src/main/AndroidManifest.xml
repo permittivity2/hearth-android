@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- A calendar's reminders on time without asking: USE_EXACT_ALARM is granted at install to a calendar app (Android 13+),
+         SCHEDULE_EXACT_ALARM is granted by default on 12; without either the alarms are inexact (allowed while idle). -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <application>
-        <!-- The event reminders: one inexact alarm each (no exact-alarm permission); after a restart of the phone they
+        <!-- The event reminders: one alarm each (exact when the system grants it without a question, else inexact); after a restart of the phone they
              are set again from what was planned (hearth.android.feature.calendar.ReminderScheduler). -->
         <receiver android:name="hearth.android.feature.calendar.ReminderReceiver" android:exported="false">
             <intent-filter>

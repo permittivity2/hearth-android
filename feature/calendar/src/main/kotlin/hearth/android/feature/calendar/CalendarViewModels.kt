@@ -188,7 +188,7 @@ class EventViewModel(private val repo: CalendarRepository, private val calendar:
             .onFailure { e -> _state.update { it.copy(loading = false, error = if (it.row != null && e is ApiError && e.status == 0) null else e.userMessage()) } }
     }
 
-    fun delete(scope: Scope) { val r = _state.value.row ?: return; viewModelScope.launch { repo.delete(r, scope); _state.update { it.copy(deleted = true) }; runCatching { repo.sync() } } }
+    fun delete(scope: Scope) { val r = _state.value.row ?: return; viewModelScope.launch { repo.delete(r, scope); _state.update { it.copy(deleted = true) }; repo.syncSoon() } }
 
     private fun online(block: suspend (EventRow) -> String?) {
         val r = _state.value.row ?: return
@@ -354,7 +354,7 @@ class EventEditViewModel(private val repo: CalendarRepository, private val calen
                 repo.update(row.copy(recurrenceId = if (scope == Scope.ONE) (recurrenceId ?: row.recurrenceId) else row.recurrenceId), scope, w)
             }
             _state.update { it.copy(saved = true) }
-            runCatching { repo.sync() }
+            repo.syncSoon()
         }
     }
 }

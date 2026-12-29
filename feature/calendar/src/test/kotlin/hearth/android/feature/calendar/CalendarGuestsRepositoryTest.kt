@@ -7,6 +7,7 @@ import hearth.android.core.api.ApiError
 import hearth.android.core.api.FixedToken
 import hearth.android.core.api.HearthClient
 import hearth.android.core.api.Suite
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -187,5 +188,16 @@ class CalendarGuestsRepositoryTest {
         assertFalse(old.hasEventGuests); assertFalse(old.hasEventAlarms); assertFalse(old.hasInvitations); assertFalse(old.canChangeCalendars); assertFalse(old.canRemoveCalendars)
         assertTrue(all.hasEventGuests && all.hasEventAlarms && all.hasInvitations && all.canChangeCalendars && all.canRemoveCalendars)
         assertEquals("20270104T100000", EventTimes.occurrenceKey(EventRow(start = "2027-01-04T10:00:00-06:00", recurring = true)))
+    }
+
+    @Test fun `a send cut off by a closed screen stays waiting, never refused`() = runTest {
+        val r = repo()
+        r.create(EventWrite(calendar = "work", title = "Slow", start = "2027-01-20T12:00:00-06:00"))
+        server.enqueue(json(201, ev("slow.ics")).setHeadersDelay(3, java.util.concurrent.TimeUnit.SECONDS))
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { r.sync() }
+        server.takeRequest()
+        job.cancel(); job.join()
+        val op = r.pending().single()
+        assertFalse(op.failed); assertNull(op.error)
     }
 }

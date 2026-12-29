@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -48,6 +49,11 @@ class CalendarRepository(
     fun clearNotice() { _notice.value = null }
     private fun tell(n: Invitations?) { n?.let { Guests.words(it) }?.let { _notice.value = it } }
     private suspend fun changed() { runCatching { onCopyChanged(this) } }
+
+    /** The repository's own scope: a send started from a screen outlives the screen (closing a form never cancels its save). */
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    /** Sends the waiting changes now, beside the screen; the background job tries again when this cannot. */
+    fun syncSoon() { scope.launch { runCatching { sync() } } }
     /** A new event by the calendar and file the suite gave it once sent: screens still holding the local name follow it. */
     private val renamed = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
     fun current(calendar: String, file: String): Pair<String, String> = renamed[file] ?: (calendar to file)
@@ -162,6 +168,8 @@ class CalendarRepository(
                 store.removeOp(op.id)
                 run = run.copy(sent = run.sent + 1, changedSeries = run.changedSeries || series)
             } catch (e: Throwable) {
+                // a screen closed (its scope cancelled) is no refusal: the change stays waiting
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 if (isTransient(e)) {
                     store.updateOp(op.copy(attempts = op.attempts + 1, error = e.userMessage()))
                     return@withLock run.copy(waiting = store.ops().count { !it.failed })

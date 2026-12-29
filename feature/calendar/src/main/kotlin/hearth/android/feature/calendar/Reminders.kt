@@ -84,7 +84,8 @@ object Reminders {
 }
 
 /**
- * Sets the phone's alarms for the reminders of one account (inexact, allowed while idle: no permission asked), cancels
+ * Sets the phone's alarms for the reminders of one account (exact when the system grants it without asking -- USE_EXACT_ALARM,
+ * a calendar's -- else inexact; allowed while idle either way; no permission is ever asked for), cancels
  * the ones no longer planned, and keeps the plan so a restart of the phone sets them again. A notification channel
  * "Event reminders"; tapping a reminder opens the event (the app's main activity with [ACTION_OPEN_EVENT]).
  */
@@ -118,7 +119,9 @@ object ReminderScheduler {
         old.filter { it.key !in keep }.forEach { cancel(app, am, baseDomain, it.key) }
         list.forEach { r ->
             val pi = PendingIntent.getBroadcast(app, 0, intentOf(app, baseDomain, r, r.key), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.at, pi) }
+            val exact = Build.VERSION.SDK_INT < 31 || runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
+            runCatching { if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.at, pi) else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.at, pi) }
+                .onFailure { runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.at, pi) } }
         }
         prefs(app).edit().putString("plan.$baseDomain", HearthJson.encodeToString(listSer, list))
             .putStringSet("accounts", (prefs(app).getStringSet("accounts", emptySet()).orEmpty() + baseDomain)).apply()
@@ -150,7 +153,8 @@ object ReminderScheduler {
 
     fun notificationId(baseDomain: String, key: String): Int = ((baseDomain.hashCode() * 31 + key.hashCode()) and 0x7ffffffe) or 2
 
-    /** The reminder rings: a notification that opens the event. */
+    /** The reminder rings: a notification that opens the event (the permission is checked first, on Android 13 and later). */
+    @android.annotation.SuppressLint("MissingPermission")
     internal fun show(context: Context, intent: Intent) {
         val bd = intent.getStringExtra(EXTRA_ACCOUNT) ?: return
         val r = intent.getStringExtra(EXTRA_REMINDER)?.let { runCatching { HearthJson.decodeFromString(Reminder.serializer(), it) }.getOrNull() } ?: return

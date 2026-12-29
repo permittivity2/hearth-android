@@ -133,7 +133,8 @@ fun CalendarScreen(repo: CalendarRepository, onOpen: (EventRow) -> Unit, onNew: 
         topBar = {
             TopAppBar(title = { Text(title(state), maxLines = 1, overflow = TextOverflow.Ellipsis) }, actions = {
                 invites?.invoke()
-                if (onInvitations != null && vm.index.hasInvitations) IconButton(onClick = onInvitations, modifier = Modifier.testTag("invitations-button")) {
+                // the bar keeps its room: the button shows while invitations wait; the view menu always has "Invitations"
+                if (onInvitations != null && vm.index.hasInvitations && state.invitationsWaiting > 0) IconButton(onClick = onInvitations, modifier = Modifier.testTag("invitations-button")) {
                     BadgedBox(badge = { if (state.invitationsWaiting > 0) Badge { Text(state.invitationsWaiting.toString()) } }) { Icon(Icons.Default.MailOutline, "Invitations") }
                 }
                 IconButton(onClick = { vm.today() }) { Icon(Icons.Default.Today, "Today") }
@@ -141,6 +142,11 @@ fun CalendarScreen(repo: CalendarRepository, onOpen: (EventRow) -> Unit, onNew: 
                     IconButton(onClick = { modeMenu = true }) { Icon(Icons.Default.CalendarMonth, "View: ${modeWord(state.mode)}") }
                     DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
                         CalendarMode.entries.forEach { m -> DropdownMenuItem(text = { Text(modeWord(m)) }, onClick = { modeMenu = false; vm.setMode(m) }, trailingIcon = { if (m == state.mode) Icon(Icons.Default.Check, null) }) }
+                        if (onInvitations != null && vm.index.hasInvitations) {
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text(if (state.invitationsWaiting > 0) "Invitations (${state.invitationsWaiting})" else "Invitations") }, onClick = { modeMenu = false; onInvitations() },
+                                leadingIcon = { Icon(Icons.Default.MailOutline, null) }, modifier = Modifier.testTag("menu-invitations"))
+                        }
                     }
                 }
                 IconButton(onClick = { picking = true }) { Icon(Icons.Default.Tune, "Calendars") }
