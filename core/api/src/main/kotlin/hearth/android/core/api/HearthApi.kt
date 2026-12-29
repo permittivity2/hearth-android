@@ -36,6 +36,8 @@ interface HearthApi {
         @Query("unseen") unseen: Int? = null,
     ): MailPage
     @GET(Abilities.Paths.MAIL_READ) suspend fun mailRead(@Path("uid") uid: Long, @Query("mailbox") mailbox: String): MailMessage
+    /** `mail-headers` (hearthd 0.126.0): the header section alone, without the body; used only when the index lists it. */
+    @GET(Abilities.Paths.MAIL_HEADERS) suspend fun mailHeaders(@Path("uid") uid: Long, @Query("mailbox") mailbox: String): MailHeadersAnswer
     @POST(Abilities.Paths.MAIL_SEND) suspend fun mailSend(@Body body: SendMailRequest): SendMailResult
     /** `mail-identities` (Identities.kt): the addresses the account may write from. */
     @GET(Abilities.Paths.MAIL_IDENTITIES) suspend fun mailIdentities(): MailIdentities

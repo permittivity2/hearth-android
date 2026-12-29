@@ -20,8 +20,8 @@ import kotlin.coroutines.coroutineContext
 /** Progress of a transfer: bytes done, the total when known (-1 otherwise). */
 typealias Progress = (done: Long, total: Long) -> Unit
 
-/** What a download answered besides its bytes. */
-data class DownloadInfo(val fileName: String?, val contentType: String?, val length: Long)
+/** What a download answered besides its bytes; [sha256] is mail-raw's `X-Hearth-Sha256` (hearthd 0.126.0), lower-case hex. */
+data class DownloadInfo(val fileName: String?, val contentType: String?, val length: Long, val sha256: String? = null)
 
 /** One file to upload: its name, type, size when known and a way to open its bytes (again, for a retry). */
 data class UploadPart(val fileName: String, val mimeType: String?, val size: Long, val open: () -> InputStream)
@@ -40,6 +40,28 @@ class HearthFiles(private val suite: Suite, private val http: OkHttpClient) {
     suspend fun downloadAttachment(uid: Long, index: Int, mailbox: String, into: OutputStream, progress: Progress? = null): DownloadInfo {
         val path = Abilities.Paths.MAIL_ATTACHMENT.replace("{uid}", uid.toString()).replace("{n}", index.toString())
         return download(suite.api(path).newBuilder().addQueryParameter("mailbox", mailbox).build().toString(), into, progress)
+    }
+
+    /**
+     * `GET /api/v1/mail/messages/{uid}/raw?mailbox=` (mail-raw, hearthd 0.126.0): the message exactly as stored, byte
+     * for byte (an .eml); never marks it read. The answer's [DownloadInfo.sha256] is the server's SHA-256 of the bytes.
+     */
+    suspend fun downloadRaw(uid: Long, mailbox: String, into: OutputStream, progress: Progress? = null): DownloadInfo {
+        val path = Abilities.Paths.MAIL_RAW.replace("{uid}", uid.toString())
+        return download(suite.api(path).newBuilder().addQueryParameter("mailbox", mailbox).build().toString(), into, progress)
+    }
+
+    /**
+     * `GET /api/v1/mail/messages/{uid}/parts/{id}?mailbox=` (mail-part, hearthd 0.126.0): one MIME part's decoded
+     * bytes by its section id; [utf8] converts a text part to UTF-8, [download] asks for it as an attachment.
+     */
+    suspend fun downloadPart(uid: Long, partId: String, mailbox: String, into: OutputStream, utf8: Boolean = false, download: Boolean = false, progress: Progress? = null): DownloadInfo {
+        val path = Abilities.Paths.MAIL_PART.replace("{uid}", uid.toString()).replace("{id}", partId)
+        val url = suite.api(path).newBuilder().addQueryParameter("mailbox", mailbox).apply {
+            if (utf8) addQueryParameter("charset", "utf-8")
+            if (download) addQueryParameter("download", "1")
+        }.build().toString()
+        return download(url, into, progress)
     }
 
     /**
@@ -62,7 +84,7 @@ class HearthFiles(private val suite: Suite, private val http: OkHttpClient) {
                     val body = response.body
                     if (info == null) {
                         total = response.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: body.contentLength().let { if (it >= 0) it + written else -1 }
-                        info = DownloadInfo(fileNameOf(response.header("Content-Disposition")), response.header("Content-Type"), total)
+                        info = DownloadInfo(fileNameOf(response.header("Content-Disposition")), response.header("Content-Type"), total, response.header("X-Hearth-Sha256")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() })
                     }
                     val buffer = ByteArray(64 * 1024)
                     body.byteStream().use { input ->

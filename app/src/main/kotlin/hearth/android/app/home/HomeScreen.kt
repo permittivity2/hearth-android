@@ -284,6 +284,8 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
         NavHost(nav, startDestination = start, modifier = Modifier.weight(1f)) {
             if (index.hasMail) mailGraph(nav, acct.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null, accountControl = accountControl, invites = invites,
                 onViewAttachment = { mailbox, uid, a -> nav.navigate("mail/attachment/${Uri.encode(mailbox)}/$uid/${a.index}?name=${Uri.encode(a.name ?: "")}&type=${Uri.encode(a.type ?: "")}") },
+                // 0.14.0: an image part of the message by its id (mail-part), e.g. inside an attached message
+                onViewPart = if (index.hasMailPart) ({ mailbox, uid, p -> nav.navigate("mail/partview/${Uri.encode(mailbox)}/$uid/${Uri.encode(p.id)}?name=${Uri.encode(hearth.android.feature.mail.WholeMessage.partFileName(p))}&type=${Uri.encode(p.mime)}") }) else null,
                 // the footer links of a mail (0.8.0): "Add this to your calendar" opens the app's event form, the suite's other pages an in-app page
                 onAddToCalendar = if (index.hasCalendar) ({ m -> nav.navigate(calendarFromMail(m)) }) else null,
                 onSuitePage = { url -> nav.navigate(SUITE_PAGE + "?url=" + Uri.encode(url)) },
@@ -339,6 +341,16 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                 val name = a?.getString("name")?.ifBlank { "attachment $n" } ?: "attachment $n"; val type = a?.getString("type")?.ifBlank { null }
                 QuickViewScreen(title = name, kind = quickViewKind(name, null, type) ?: "image", cacheDir = context.cacheDir, cacheName = "mail-${MediaStoreDownloader.safeName(mailbox)}-$uid-$n-${MediaStoreDownloader.safeName(name)}",
                     fetch = { into, progress -> acct.mail.attachmentBytes(mailbox, uid, n, into, progress) }, onBack = { nav.popBackStack() },
+                    onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), type) })
+            }
+            if (index.hasMail) composable("mail/partview/{mailbox}/{uid}/{id}?name={name}&type={type}",
+                arguments = listOf(navArgument("mailbox") { type = NavType.StringType }, navArgument("uid") { type = NavType.LongType }, navArgument("id") { type = NavType.StringType },
+                    navArgument("name") { type = NavType.StringType; defaultValue = "" }, navArgument("type") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                val a = entry.arguments
+                val mailbox = a?.getString("mailbox") ?: "INBOX"; val uid = a?.getLong("uid") ?: 0L; val id = a?.getString("id") ?: "1"
+                val name = a?.getString("name")?.ifBlank { "part $id" } ?: "part $id"; val type = a?.getString("type")?.ifBlank { null }
+                QuickViewScreen(title = name, kind = quickViewKind(name, null, type) ?: "image", cacheDir = context.cacheDir, cacheName = "mailpart-${MediaStoreDownloader.safeName(mailbox)}-$uid-p$id-${MediaStoreDownloader.safeName(name)}",
+                    fetch = { into, progress -> acct.mail.partBytes(mailbox, uid, id, into, progress = progress) }, onBack = { nav.popBackStack() },
                     onOpenWith = { f -> openUri(FileProvider.getUriForFile(context, "${context.packageName}.files", f).toString(), type) })
             }
             if (index.hasNotes) notesGraph(nav, acct.notes, invites)

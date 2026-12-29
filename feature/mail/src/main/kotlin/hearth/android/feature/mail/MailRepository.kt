@@ -285,6 +285,34 @@ class MailRepository(
 
     suspend fun attachmentBytes(mailbox: String, uid: Long, index: Int, into: OutputStream, progress: Progress? = null): DownloadInfo = apiCall { client.files.downloadAttachment(uid, index, mailbox, into, progress) }
 
+    // ---- the whole message (hearthd 0.126.0: mail-raw, mail-part, mail-headers) ----
+
+    /** The suite serves the message as stored (an .eml): View source, Save .eml, Share, Forward as attachment. */
+    val hasRaw: Boolean get() = index().hasMailRaw
+    /** The suite serves any MIME part by its id: the All parts list. */
+    val hasParts: Boolean get() = index().hasMailPart
+    /** The suite serves the header section alone. */
+    val hasHeaders: Boolean get() = index().hasMailHeaders
+    /** Forward as attachment needs the .eml and a mail-send that takes files. */
+    val canForwardAsAttachment: Boolean get() = hasRaw && sendTakesAttachments()
+
+    /** The message exactly as stored into [into]; the answer carries the server's SHA-256 ([DownloadInfo.sha256]). */
+    suspend fun rawMessage(mailbox: String, uid: Long, into: OutputStream, progress: Progress? = null): DownloadInfo =
+        apiCall { client.files.downloadRaw(uid, mailbox, into, progress) }
+
+    /** One MIME part's decoded bytes by its id ([utf8]: a text part converted to UTF-8). */
+    suspend fun partBytes(mailbox: String, uid: Long, partId: String, into: OutputStream, utf8: Boolean = false, download: Boolean = false, progress: Progress? = null): DownloadInfo =
+        apiCall { client.files.downloadPart(uid, partId, mailbox, into, utf8 = utf8, download = download, progress = progress) }
+
+    /** The header section without the body (mail-headers). */
+    suspend fun headers(mailbox: String, uid: Long): hearth.android.core.api.MailHeadersAnswer = apiCall { client.api.mailHeaders(uid, mailbox) }
+
+    /** Saves one part into the phone's Downloads (mail-part with download=1). */
+    suspend fun savePart(mailbox: String, uid: Long, part: hearth.android.core.api.MailPart, downloader: Downloader): SavedFile =
+        downloader.save(WholeMessage.partFileName(part), part.mime, part.size) { into, progress ->
+            client.files.downloadPart(uid, part.id, mailbox, into, download = true, progress = progress)
+        }
+
     companion object {
         /** The address inside `Ann <ann@example.com>`, or the string itself. */
         fun addressOf(header: String?): String? {

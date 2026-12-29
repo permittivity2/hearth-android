@@ -137,11 +137,60 @@ data class MailMessage(
     /** hearthd 0.119.0: the masked address a reply goes out from by default (null: the own address). The From menu starts there. */
     @SerialName("reply_from") val replyFrom: String? = null,
     /**
-     * 0.13.0: the message's whole header block as received, when a suite's mail-read carries it (none does yet,
-     * hearthd 0.125.0: an API gap); the Headers view shows it, else the fields above.
+     * hearthd 0.126.0: the message's header section as received (folded lines kept, LF line ends, encoded words as
+     * written). The Headers view shows it; an older suite leaves it out (the view then asks mail-headers, else shows
+     * the fields above).
      */
     val headers: String? = null,
     @SerialName("html_truncated") val htmlTruncated: Boolean? = null,
+    /** hearthd 0.126.0: the same header lines as `[{name, value}]` in order, unfolded and decoded. Empty from an older suite. */
+    @SerialName("headers_list") val headersList: List<HeaderField> = emptyList(),
+    /** hearthd 0.126.0: every MIME part, containers too (not the top one). Empty from an older suite. */
+    val parts: List<MailPart> = emptyList(),
+)
+
+/** One header line of a message, unfolded and decoded (hearthd 0.126.0 `headers_list`). */
+@Serializable
+data class HeaderField(val name: String = "", val value: String = "")
+
+/**
+ * One MIME part of a message (hearthd 0.126.0 `parts`): [id] is the IMAP section number (`1`, `1.2`, `1.2.1`) that
+ * mail-part takes; [parent] the containing part (null at the top); [size] the decoded bytes (null for a container);
+ * [role] `text` | `html` | `attachment` | `multipart`; [attachment] the index in `attachments` when it is one.
+ * A message/rfc822 part is one part: its bytes are the attached message.
+ */
+@Serializable
+data class MailPart(
+    val id: String,
+    val parent: String? = null,
+    val type: String? = null,
+    val charset: String? = null,
+    val encoding: String? = null,
+    val size: Long? = null,
+    val disposition: String? = null,
+    val filename: String? = null,
+    @SerialName("content_id") val contentId: String? = null,
+    @Serializable(with = LooseBoolean::class) val inline: Boolean = false,
+    val role: String? = null,
+    val attachment: Int? = null,
+    @Serializable(with = LooseBoolean::class) val alternative: Boolean = false,
+) {
+    val mime: String get() = (type ?: "application/octet-stream").substringBefore(';').trim().lowercase()
+    val isContainer: Boolean get() = role == "multipart" || mime.startsWith("multipart/")
+    val isMessage: Boolean get() = mime == "message/rfc822" || mime == "message/global"
+    val isText: Boolean get() = mime.startsWith("text/") && mime != "text/html"
+    val isImage: Boolean get() = mime.startsWith("image/") && mime != "image/svg+xml"
+    /** How deep the part sits: `1` is 0, `1.2` is 1, `1.2.1` is 2. */
+    val depth: Int get() = id.count { it == '.' }
+}
+
+/** `GET /mail/messages/{uid}/headers` (mail-headers, hearthd 0.126.0): the header section without the body. */
+@Serializable
+data class MailHeadersAnswer(
+    val uid: Long = 0,
+    val mailbox: String? = null,
+    val headers: String? = null,
+    @SerialName("headers_list") val headersList: List<HeaderField> = emptyList(),
 )
 
 @Serializable

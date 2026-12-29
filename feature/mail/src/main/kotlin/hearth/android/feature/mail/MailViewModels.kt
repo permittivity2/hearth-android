@@ -408,6 +408,11 @@ data class MessageState(
     /** 0.10.0: the last Download into the phone's Downloads (the snackbar offers Open); the attachments being opened. */
     val downloaded: SavedFile? = null,
     val opening: Set<Int> = emptySet(),
+    /** 0.14.0: the parts (by id) being fetched for Open with / Save, and Forward as attachment's fetch of the .eml. */
+    val partsBusy: Set<String> = emptySet(),
+    val forwarding: Boolean = false,
+    /** Forward as attachment: the .eml kept for the outbox, ready to be attached to a new message. */
+    val forwardReady: ForwardAttachment? = null,
 ) {
     /** A draft: the screen offers to go on writing it. */
     val isDraft: Boolean get() = message?.flags?.draft == true ||
@@ -457,6 +462,8 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
                         viewModelScope.launch { if (repo.isContact(sender)) _state.update { it.copy(imagesOn = true) } }
                     // read: the list and its badge change at once; the suite is told after (and the change undone if it refuses)
                     if (!m.flags.seen) { repo.setSeen(mailbox, mapOf(uid to false), true); _state.update { s -> s.copy(message = s.message?.copy(flags = s.message.flags.copy(seen = true))) } }
+                    // 0.14.0: mail-read cut the HTML at 1 MiB -- the whole HTML part by its id (mail-part, as UTF-8)
+                    WholeMessage.fullHtmlPart(m)?.takeIf { repo.hasParts }?.let { p -> viewModelScope.launch { fullHtml(p) } }
                 }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
             val boxes = repo.cachedMailboxes()?.items?.takeIf { it.isNotEmpty() } ?: runCatching { repo.mailboxes() }.getOrNull()
@@ -555,12 +562,96 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
         return runCatching { repo.attachmentBytes(mailbox, uid, a.index, out); out.toByteArray() }.getOrNull()?.also { parts[a.index] = it }
     }
 
-    /** The part an HTML mail names by `cid:`: its type and bytes. */
+    /**
+     * The part an HTML mail names by `cid:`: its type and bytes -- from the attachments by index, else (hearthd 0.126.0)
+     * from `parts` by its id through mail-part, so an inline image the attachments list leaves out still shows.
+     */
     suspend fun cidPart(url: String): Pair<String, ByteArray>? {
-        val a = HtmlMail.partFor(url, _state.value.message?.attachments.orEmpty()) ?: return null
-        val b = partBytes(a) ?: return null
-        return (a.type ?: "application/octet-stream") to b
+        val m = _state.value.message ?: return null
+        HtmlMail.partFor(url, m.attachments)?.let { a -> val b = partBytes(a) ?: return null; return (a.type ?: "application/octet-stream") to b }
+        if (!repo.hasParts || !url.startsWith(HtmlMail.CID_PREFIX)) return null
+        val cid = runCatching { java.net.URLDecoder.decode(url.removePrefix(HtmlMail.CID_PREFIX), "UTF-8") }.getOrNull() ?: return null
+        val p = WholeMessage.partForCid(cid, m.parts) ?: return null
+        p.attachment?.let { n -> m.attachments.firstOrNull { it.index == n }?.let { a -> val b = partBytes(a) ?: return null; return (a.type ?: p.mime) to b } }
+        partById[p.id]?.let { return p.mime to it }
+        val out = java.io.ByteArrayOutputStream()
+        return runCatching { repo.partBytes(mailbox, uid, p.id, out); out.toByteArray() }.getOrNull()?.also { partById[p.id] = it }?.let { p.mime to it }
     }
+    private val partById = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    /** The whole HTML when mail-read cut it (`html_truncated`): read as UTF-8 through mail-part, at most 16 MB. */
+    private suspend fun fullHtml(p: hearth.android.core.api.MailPart) {
+        val out = java.io.ByteArrayOutputStream()
+        runCatching { repo.partBytes(mailbox, uid, p.id, out, utf8 = true) }.onSuccess {
+            if (out.size() in 1..(16 * 1024 * 1024)) {
+                val html = out.toString("UTF-8")
+                _state.update { s -> s.copy(message = s.message?.copy(html = html, htmlTruncated = false)) }
+            }
+        }
+    }
+
+    // ---- 0.14.0: the whole message ----
+
+    val hasRaw: Boolean get() = repo.hasRaw
+    val hasParts: Boolean get() = repo.hasParts
+    val canForwardAsAttachment: Boolean get() = repo.canForwardAsAttachment
+
+    /** One part into the app's cache (Open with): `cacheDir/open/<mailbox>-<uid>-p<id>/<name>`. */
+    fun openPart(p: hearth.android.core.api.MailPart, cacheDir: java.io.File, onReady: (java.io.File) -> Unit) {
+        if (p.id in _state.value.partsBusy) return
+        viewModelScope.launch {
+            _state.update { it.copy(partsBusy = it.partsBusy + p.id) }
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val dir = java.io.File(java.io.File(cacheDir, "open"), "${AttachmentFiles.safe(mailbox)}-$uid-p${p.id}").apply { mkdirs() }
+                    val f = java.io.File(dir, WholeMessage.partFileName(p))
+                    if (!f.exists() || f.length() == 0L) {
+                        val tmp = java.io.File(dir, f.name + ".part")
+                        tmp.outputStream().use { out -> repo.partBytes(mailbox, uid, p.id, out) }
+                        if (!tmp.renameTo(f)) throw java.io.IOException("could not keep ${f.name}")
+                    }
+                    f
+                }
+            }.onSuccess { f -> _state.update { it.copy(partsBusy = it.partsBusy - p.id) }; onReady(f) }
+                .onFailure { e -> _state.update { it.copy(partsBusy = it.partsBusy - p.id, error = e.userMessage()) } }
+        }
+    }
+
+    /** One part into the phone's Downloads (as 0.10.0's Download), said by the snackbar. */
+    fun savePart(p: hearth.android.core.api.MailPart) {
+        if (p.id in _state.value.partsBusy) return
+        viewModelScope.launch {
+            _state.update { it.copy(partsBusy = it.partsBusy + p.id) }
+            runCatching { repo.savePart(mailbox, uid, p, downloader) }
+                .onSuccess { f -> _state.update { it.copy(partsBusy = it.partsBusy - p.id, downloaded = f) } }
+                .onFailure { e -> _state.update { it.copy(partsBusy = it.partsBusy - p.id, error = e.userMessage()) } }
+        }
+    }
+
+    /**
+     * Forward as attachment: the message as stored (mail-raw) into `filesDir/forward/` (kept while the outbox holds it),
+     * checked against the suite's SHA-256, then handed to a new message as `<subject>.eml`, message/rfc822.
+     */
+    fun forwardAsAttachment(filesDir: java.io.File) {
+        val m = _state.value.message ?: return
+        if (_state.value.forwarding) return
+        viewModelScope.launch {
+            _state.update { it.copy(forwarding = true) }
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    WholeMessageFiles.prune(filesDir)
+                    val f = WholeMessageFiles.forward(filesDir, mailbox, uid, WholeMessage.emlName(m.subject)).also { it.parentFile?.mkdirs() }
+                    var expected: String? = null
+                    val actual = f.outputStream().buffered().use { raw -> val out = WholeMessage.Sha256Stream(raw); expected = repo.rawMessage(mailbox, uid, out).sha256; out.flush(); out.hex() }
+                    if (WholeMessage.verified(expected, actual) == false) { f.parentFile?.deleteRecursively(); throw java.io.IOException("the message did not arrive whole (SHA-256 differs); try again") }
+                    ForwardAttachment(f, MailRepository.forwardSubject(m.subject), ReplyFrom.replyFrom(m, _state.value.rules))
+                }
+            }.onSuccess { fa -> _state.update { it.copy(forwarding = false, forwardReady = fa) } }
+                .onFailure { e -> _state.update { it.copy(forwarding = false, error = "Not forwarded: " + e.userMessage()) } }
+        }
+    }
+
+    fun forwardTaken() { _state.update { it.copy(forwardReady = null) } }
 
     val savesToDrive: Boolean get() = driveSaver != null
     val attachmentFolder: String get() = runCatching { repo.prefs.attachmentFolder() }.getOrDefault(MailPrefs.DEFAULT_ATTACHMENT_FOLDER)
@@ -605,6 +696,8 @@ data class ComposeSeed(
     val from: String? = null, val draftUid: Long? = null, val bcc: String = "",
     /** The [from] was picked by the person before (an outbox row opened again): it stays chosen. */
     val fromChosen: Boolean = false,
+    /** 0.14.0: files the message starts with (Forward as attachment: the .eml). */
+    val attachments: List<OutboxAttachment> = emptyList(),
 ) {
     companion object {
         /**
@@ -629,6 +722,19 @@ data class ComposeSeed(
             inReplyTo = item.inReplyTo, from = item.from, fromChosen = item.fromChosen,
         )
     }
+}
+
+/** Forward as attachment's .eml, kept in the app's files until the outbox has sent it. */
+data class ForwardAttachment(val file: java.io.File, val subject: String, val from: String?)
+
+/** A seed's attachments in a route: one per line, `size<TAB>type<TAB>name<TAB>uri` (names never hold a tab or a line end). */
+object SeedAttachments {
+    fun encode(list: List<OutboxAttachment>): String = list.joinToString("\n") { a -> listOf(a.size.toString(), a.type.orEmpty(), clean(a.name), a.uri).joinToString("\t") }
+    fun decode(s: String?): List<OutboxAttachment> = s.orEmpty().split('\n').mapNotNull { line ->
+        val f = line.split('\t', limit = 4)
+        if (f.size < 4 || f[3].isBlank()) null else OutboxAttachment(uri = f[3], name = f[2], type = f[1].ifBlank { null }, size = f[0].toLongOrNull() ?: -1)
+    }
+    private fun clean(s: String) = s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
 }
 
 /** A drive file attached to a message being written. */
@@ -680,7 +786,10 @@ class ComposeViewModel(private val repo: MailRepository, private val onQueued: (
     val keepsDrafts: Boolean get() = repo.hasDrafts
     private val seedFrom = seed.from
 
-    init { loadChoices(refresh = false) }
+    init {
+        loadChoices(refresh = false)
+        if (seed.attachments.isNotEmpty()) addAttachments(seed.attachments)
+    }
 
     /** Asks the suite for the From menu (once per account unless [refresh]). */
     fun loadChoices(refresh: Boolean = true) {

@@ -21,14 +21,19 @@ fun parsePickedDriveFile(s: String): DriveAttachment? {
 object MailRoutes {
     const val LIST = "mail"
     const val MESSAGE = "mail/message/{mailbox}/{uid}"
-    const val COMPOSE = "mail/compose?to={to}&cc={cc}&subject={subject}&text={text}&inReplyTo={inReplyTo}&from={from}&draftUid={draftUid}&bcc={bcc}&chosen={chosen}"
+    const val COMPOSE = "mail/compose?to={to}&cc={cc}&subject={subject}&text={text}&inReplyTo={inReplyTo}&from={from}&draftUid={draftUid}&bcc={bcc}&chosen={chosen}&att={att}"
+    /** 0.14.0, View source: the message as stored, or one part of it (`part`: an attached message or a text part). */
+    const val SOURCE = "mail/source/{mailbox}/{uid}?part={part}&name={name}&type={type}"
     const val OUTBOX = "mail/outbox"
     /** The key under which a drive picker hands a picked file back to the compose screen: "id|size|name". */
     const val PICKED_DRIVE_FILE = "picked_drive_file"
     fun message(mailbox: String, uid: Long) = "mail/message/${Uri.encode(mailbox)}/$uid"
     fun compose(seed: ComposeSeed = ComposeSeed()) =
         "mail/compose?to=${Uri.encode(seed.to)}&cc=${Uri.encode(seed.cc)}&subject=${Uri.encode(seed.subject)}&text=${Uri.encode(seed.text)}&inReplyTo=${Uri.encode(seed.inReplyTo ?: "")}" +
-            "&from=${Uri.encode(seed.from ?: "")}&draftUid=${seed.draftUid ?: ""}&bcc=${Uri.encode(seed.bcc)}&chosen=${if (seed.fromChosen) "1" else ""}"
+            "&from=${Uri.encode(seed.from ?: "")}&draftUid=${seed.draftUid ?: ""}&bcc=${Uri.encode(seed.bcc)}&chosen=${if (seed.fromChosen) "1" else ""}" +
+            "&att=${Uri.encode(SeedAttachments.encode(seed.attachments))}"
+    fun source(mailbox: String, uid: Long, partId: String? = null, name: String = "", type: String = "") =
+        "mail/source/${Uri.encode(mailbox)}/$uid?part=${Uri.encode(partId ?: "")}&name=${Uri.encode(name)}&type=${Uri.encode(type)}"
 }
 
 fun NavGraphBuilder.mailGraph(
@@ -58,6 +63,8 @@ fun NavGraphBuilder.mailGraph(
     onOpenDriveFolder: ((Long?, String) -> Unit)? = null,
     /** The long press's Add to Notes and calendar entry (0.9.0). */
     actions: MessageActions = MessageActions(),
+    /** 0.14.0: an image part (by its id, through mail-part) in the app's quick view; null: Open with. */
+    onViewPart: ((mailbox: String, uid: Long, part: hearth.android.core.api.MailPart) -> Unit)? = null,
 ) {
     composable(MailRoutes.LIST) {
         MailListScreen(repo, onOpen = { mailbox, uid -> nav.navigate(MailRoutes.message(mailbox, uid)) }, onCompose = { nav.navigate(MailRoutes.compose()) }, onOutbox = { nav.navigate(MailRoutes.OUTBOX) }, accountControl = accountControl, invites = invites, actions = actions)
@@ -68,13 +75,22 @@ fun NavGraphBuilder.mailGraph(
         val uid = entry.arguments?.getLong("uid") ?: 0L
         MessageScreen(repo, downloader, mailbox, uid, onBack = { nav.popBackStack() }, onReply = { seed -> nav.navigate(MailRoutes.compose(seed)) }, onOpenFile = onOpenFile,
             onView = onViewAttachment?.let { v -> { a -> v(mailbox, uid, a) } }, onAddToCalendar = onAddToCalendar, onSuitePage = onSuitePage, onManageBlocked = onManageBlocked,
-            driveSaver = driveSaver, onOpenDriveFolder = onOpenDriveFolder)
+            driveSaver = driveSaver, onOpenDriveFolder = onOpenDriveFolder,
+            onSource = { partId, name, type -> nav.navigate(MailRoutes.source(mailbox, uid, partId, name, type)) },
+            onViewPart = onViewPart?.let { v -> { p -> v(mailbox, uid, p) } })
     }
-    composable(MailRoutes.COMPOSE, arguments = listOf("to", "cc", "subject", "text", "inReplyTo", "from", "draftUid", "bcc", "chosen").map { navArgument(it) { type = NavType.StringType; defaultValue = "" } }) { entry ->
+    composable(MailRoutes.SOURCE, arguments = listOf(navArgument("mailbox") { type = NavType.StringType }, navArgument("uid") { type = NavType.LongType }) +
+        listOf("part", "name", "type").map { navArgument(it) { type = NavType.StringType; defaultValue = "" } }) { entry ->
+        val a = entry.arguments
+        val partId = a?.getString("part")?.takeIf { it.isNotBlank() }
+        SourceScreen(repo, a?.getString("mailbox") ?: "INBOX", a?.getLong("uid") ?: 0L, partId, a?.getString("name")?.takeIf { it.isNotBlank() } ?: "message.eml",
+            a?.getString("type")?.takeIf { it.isNotBlank() }, onBack = { nav.popBackStack() })
+    }
+    composable(MailRoutes.COMPOSE, arguments = listOf("to", "cc", "subject", "text", "inReplyTo", "from", "draftUid", "bcc", "chosen", "att").map { navArgument(it) { type = NavType.StringType; defaultValue = "" } }) { entry ->
         val a = entry.arguments
         val seed = ComposeSeed(to = a?.getString("to") ?: "", cc = a?.getString("cc") ?: "", subject = a?.getString("subject") ?: "", text = a?.getString("text") ?: "", inReplyTo = a?.getString("inReplyTo")?.takeIf { it.isNotBlank() },
             from = a?.getString("from")?.takeIf { it.isNotBlank() }, draftUid = a?.getString("draftUid")?.toLongOrNull(), bcc = a?.getString("bcc") ?: "",
-            fromChosen = a?.getString("chosen") == "1")
+            fromChosen = a?.getString("chosen") == "1", attachments = SeedAttachments.decode(a?.getString("att")))
         val picked = entry.savedStateHandle.getStateFlow<String?>(MailRoutes.PICKED_DRIVE_FILE, null).collectAsState().value?.let { parsePickedDriveFile(it) }
         ComposeScreen(repo, seed, onDone = { nav.popBackStack() }, onBack = { nav.popBackStack() }, enqueueSend = enqueueSend,
             onPickDriveFile = driveFilePickerRoute?.let { route -> { nav.navigate(route) } },

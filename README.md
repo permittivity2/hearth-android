@@ -140,6 +140,18 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   **Headers** (every header field the suite gives) and **Plain text / HTML** for that message. The mail's own dark-mode
   CSS is turned off (it painted white text on the light card on a dark phone). An outside link first shows where it
   goes (the host, large) and opens without `utm_*`, `fbclid`, `gclid`, `mc_eid`, ... (**Open as is** keeps them).
+- **0.14.0** (hearthd 0.126.0+): **the entire email**. **Headers** shows the message's header block as received
+  (Received, DKIM-Signature, Authentication-Results ...: mail-read's `headers`, else mail-headers), monospace, with
+  **Copy**, **Find in text** (every match marked, "n of m", up/down) and **As received / Decoded** (`headers_list`).
+  **View source** (the message menu): the message exactly as stored (mail-raw), streamed into the app's cache and
+  checked against the suite's `X-Hearth-Sha256`; the first 64 KB at once, **Show all** up to 4 MB, Find; **Share** and
+  **Save .eml** (the system's create-document) send the whole file. **Forward as attachment**: the .eml (checked the same
+  way) attached to a new message as `<subject>.eml`, message/rfc822, kept in the app's files until the outbox has sent
+  it. **All parts** under Details: every MIME part (id, type, size, name; containers indented) -- an image opens in
+  the app's quick view, a text part or an attached message in the viewer, anything else Open with / Save to Downloads
+  (mail-part). An attached message opens with its From/To/Subject/Date, its text and its own parts (read by the app),
+  or its source. The HTML viewer takes a `cid:` image from `parts` when the attachments list leaves it out and reads
+  the whole HTML part when mail-read cut it at 1 MiB. An older suite: the fields-only Headers, no source, no parts.
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

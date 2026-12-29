@@ -63,6 +63,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.ReplyAll
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.Replay
@@ -602,6 +603,10 @@ fun MessageScreen(
     driveSaver: DriveSaver? = null,
     /** Opens a drive folder (by id; null the top) after a save. */
     onOpenDriveFolder: ((Long?, String) -> Unit)? = null,
+    /** 0.14.0, View source: the whole message (part null) or one part (an attached message, a text part); null: none. */
+    onSource: ((partId: String?, name: String, type: String) -> Unit)? = null,
+    /** 0.14.0: an image part shown in the app's quick view by its id; null: Open with. */
+    onViewPart: ((hearth.android.core.api.MailPart) -> Unit)? = null,
 ) {
     val vm: MessageViewModel = viewModel(key = "$mailbox/$uid", factory = viewModelFactory { initializer { MessageViewModel(repo, mailbox, uid, downloader, driveSaver) } })
     val state by vm.state.collectAsStateWithLifecycle()
@@ -611,6 +616,7 @@ fun MessageScreen(
     var confirmTrash by remember { mutableStateOf(false) }
     var blockSheet by remember { mutableStateOf(false) }
     var linkSheet by remember { mutableStateOf<LinkCheck.Checked?>(null) }
+    var partSheet by remember { mutableStateOf<hearth.android.core.api.MailPart?>(null) }
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     // a tap on a link of the text: the suite's own footer links in the app, the suite's other pages in the app, the rest in the browser
     val onLink: (String) -> Unit = { url ->
@@ -642,6 +648,14 @@ fun MessageScreen(
             if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) onOpenFile(f.uri, f.mimeType)
         }
     }
+    // Forward as attachment (0.14.0): the .eml is fetched and checked, then a new message starts with it attached
+    LaunchedEffect(state.forwardReady) {
+        state.forwardReady?.let { fa ->
+            vm.forwardTaken()
+            val uri = runCatching { androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", fa.file).toString() }.getOrNull()
+            if (uri != null) onReply(ComposeSeed(subject = fa.subject, from = fa.from, attachments = listOf(OutboxAttachment(uri = uri, name = fa.file.name, type = "message/rfc822", size = fa.file.length()))))
+        }
+    }
     LaunchedEffect(state.savedToDrive) {
         state.savedToDrive?.let { r ->
             val res = snackbar.showSnackbar(r.sentence, actionLabel = if (onOpenDriveFolder != null) "Open in Drive" else null, duration = androidx.compose.material3.SnackbarDuration.Long)
@@ -666,6 +680,11 @@ fun MessageScreen(
                             DropdownMenuItem(text = { Text("Archive") }, leadingIcon = { Icon(Icons.Default.Archive, null) }, onClick = { menu = false; vm.archive() })
                             DropdownMenuItem(text = { Text("Reply all") }, onClick = { menu = false; onReply(ComposeSeed.reply(m, all = true, rules = state.rules)) })
                             DropdownMenuItem(text = { Text("Forward") }, onClick = { menu = false; onReply(ComposeSeed.forward(m, rules = state.rules)) })
+                            // 0.14.0: the whole message (hearthd 0.126.0's mail-raw)
+                            if (vm.canForwardAsAttachment) DropdownMenuItem(text = { Text("Forward as attachment") }, leadingIcon = { Icon(Icons.Default.AttachFile, null) },
+                                onClick = { menu = false; vm.forwardAsAttachment(ctx.filesDir) }, modifier = Modifier.testTag("menu-forward-attachment"))
+                            if (vm.hasRaw && onSource != null) DropdownMenuItem(text = { Text("View source") }, leadingIcon = { Icon(Icons.Default.Code, null) },
+                                onClick = { menu = false; onSource(null, WholeMessage.emlName(m.subject), "message/rfc822") }, modifier = Modifier.testTag("menu-view-source"))
                         }
                     }
                 },
@@ -686,6 +705,10 @@ fun MessageScreen(
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             state.error?.let { ErrorBanner(it, onRetry = { vm.load() }) }
+            if (state.forwarding) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("forwarding")) {
+                Text("Fetching the message to forward it as an attachment", style = MaterialTheme.typography.labelSmall)
+                androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
             val m = state.message
             when {
                 state.loading && m == null -> LoadingBox(label = "Reading")
@@ -694,11 +717,23 @@ fun MessageScreen(
                     imagesOn = state.imagesOn, onLoadImages = { vm.loadImages() }, onAlwaysImages = { vm.alwaysImages() },
                     asText = state.asText, onToggleText = { vm.toggleText() },
                     part = { a -> vm.partBytes(a) }, cidPart = { u -> vm.cidPart(u) },
-                    toDrive = state.toDrive, onSaveToDrive = if (vm.savesToDrive) ({ list -> vm.saveToDrive(list) }) else null, driveFolder = vm.attachmentFolder)
+                    toDrive = state.toDrive, onSaveToDrive = if (vm.savesToDrive) ({ list -> vm.saveToDrive(list) }) else null, driveFolder = vm.attachmentFolder,
+                    repo = repo, partsBusy = state.partsBusy, onPart = if (vm.hasParts) ({ p -> partSheet = p }) else null)
             }
         }
     }
 
+    partSheet?.let { p ->
+        val action = WholeMessage.actionFor(p)
+        val view: (() -> Unit)? = when (action) {
+            WholeMessage.PartAction.VIEW_IMAGE -> onViewPart?.let { v -> { partSheet = null; v(p) } }
+            WholeMessage.PartAction.VIEW_TEXT, WholeMessage.PartAction.VIEW_MESSAGE -> onSource?.let { s -> { partSheet = null; s(p.id, WholeMessage.partFileName(p), p.mime) } }
+            else -> null
+        }
+        PartSheet(p, onView = view,
+            onOpen = { partSheet = null; vm.openPart(p, ctx.cacheDir) { f -> runCatching { onOpenFile(androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f).toString(), p.mime) } } },
+            onSave = { partSheet = null; vm.savePart(p) }, onDismiss = { partSheet = null })
+    }
     if (confirmTrash) ConfirmDialog("Move to Trash?", "The message goes to the Trash; from the Trash it is deleted for good.", "Trash", onConfirm = { confirmTrash = false; vm.trash() }, onDismiss = { confirmTrash = false }, destructive = true)
     if (blockSheet) state.message?.let { m ->
         BlockFromMessageSheet(repo, MailLink.blockable(m, state.rules), onDismiss = { blockSheet = false }, onManage = onManageBlocked?.let { go -> { blockSheet = false; go() } })
@@ -717,6 +752,7 @@ private fun MessageBody(
     asText: Boolean = false, onToggleText: () -> Unit = {},
     part: suspend (hearth.android.core.api.MailAttachment) -> ByteArray? = { null }, cidPart: suspend (String) -> Pair<String, ByteArray>? = { null },
     toDrive: Map<Int, Float> = emptyMap(), onSaveToDrive: ((List<hearth.android.core.api.MailAttachment>) -> Unit)? = null, driveFolder: String = MailPrefs.DEFAULT_ATTACHMENT_FOLDER,
+    repo: MailRepository? = null, partsBusy: Set<String> = emptySet(), onPart: ((hearth.android.core.api.MailPart) -> Unit)? = null,
 ) {
     // multipart/alternative: the HTML when the suite gives it, else the text (hearthd 0.120.1 gives the text only)
     val dark = mailDarkColours()
@@ -730,7 +766,7 @@ private fun MessageBody(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(m.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(12.dp))
-        MessageHeader(m, htmlAvailable = prepared != null && htmlFailed == null, asText = asText, onToggleText = onToggleText)
+        MessageHeader(m, htmlAvailable = prepared != null && htmlFailed == null, asText = asText, onToggleText = onToggleText, repo = repo, partsBusy = partsBusy, onPart = onPart)
         if (listed.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -793,7 +829,8 @@ private fun MessageBody(
  * whole), Headers (the message's header lines) and the Plain text / HTML switch for this message.
  */
 @Composable
-private fun MessageHeader(m: MailMessage, htmlAvailable: Boolean, asText: Boolean, onToggleText: () -> Unit) {
+private fun MessageHeader(m: MailMessage, htmlAvailable: Boolean, asText: Boolean, onToggleText: () -> Unit, repo: MailRepository? = null,
+                          partsBusy: Set<String> = emptySet(), onPart: ((hearth.android.core.api.MailPart) -> Unit)? = null) {
     var details by remember(m.uid, m.mailbox) { mutableStateOf(false) }
     var headers by remember(m.uid, m.mailbox) { mutableStateOf(false) }
     val sender = m.from?.takeIf { it.isNotBlank() } ?: "(no sender)"
@@ -810,26 +847,10 @@ private fun MessageHeader(m: MailMessage, htmlAvailable: Boolean, asText: Boolea
         HeaderLine("Cc", m.cc)
         HeaderLine("Reply-To", m.replyTo)
         HeaderLine("Date", formatStampLong(m.date))
+        // 0.14.0: every MIME part (hearthd 0.126.0's `parts`), so nothing in a message is out of reach
+        if (onPart != null && m.parts.isNotEmpty()) PartsList(m.parts, partsBusy, onPart)
     }
-    if (headers) AlertDialog(
-        onDismissRequest = { headers = false },
-        title = { Text("Headers") },
-        text = {
-            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).testTag("headers-box")) {
-                val raw = m.headers?.takeIf { it.isNotBlank() }
-                if (raw != null) SelectionContainer { Text(raw, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)) }
-                else {
-                    SelectionContainer {
-                        Text(MailHeaders.lines(m).joinToString("\n") { (k, v) -> "$k: $v" }, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace))
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text("These are the header lines your suite gives the app. The full header block (Received, DKIM, ...) is not given yet.",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { headers = false }) { Text("Close") } },
-    )
+    if (headers) HeadersDialog(m, repo, onDismiss = { headers = false })
 }
 
 @Composable

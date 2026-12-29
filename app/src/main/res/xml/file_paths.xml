@@ -4,4 +4,7 @@
     <!-- the quick view's copies ("Open with") and attachments opened in another app (0.10.0) -->
     <cache-path name="quickview" path="quickview/" />
     <cache-path name="open" path="open/" />
+    <!-- 0.14.0: View source's file (Share), and Forward as attachment's .eml kept until the outbox has sent it -->
+    <cache-path name="source" path="source/" />
+    <files-path name="forward" path="forward/" />
 </paths>

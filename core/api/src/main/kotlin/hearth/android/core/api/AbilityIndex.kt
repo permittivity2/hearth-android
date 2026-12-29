@@ -31,6 +31,10 @@ data class AbilityIndex(
     val hasDrive: Boolean get() = hasAll(Abilities.Ids.DRIVE_LIST, Abilities.Ids.DRIVE_DOWNLOAD)
     val hasNotes: Boolean get() = hasAll(Abilities.Ids.NOTES_LIST, Abilities.Ids.NOTES_GET)
     val hasChat: Boolean get() = hasFamily("chat")
+    /** hearthd 0.126.0, the whole message: the .eml (mail-raw), one part by id (mail-part), the header section (mail-headers). */
+    val hasMailRaw: Boolean get() = has(Abilities.Ids.MAIL_RAW)
+    val hasMailPart: Boolean get() = has(Abilities.Ids.MAIL_PART)
+    val hasMailHeaders: Boolean get() = has(Abilities.Ids.MAIL_HEADERS)
 
     companion object {
         val EMPTY = AbilityIndex()
