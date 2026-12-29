@@ -12,6 +12,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import hearth.android.core.api.HearthJson
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,7 +70,17 @@ interface ContactsStore {
     val version: Flow<Long>
     /** One drain at a time per account, whoever asks (a screen, the background job). */
     val syncLock: Mutex
+
+    // ---- the photos' small copies: one per card, good while the card's etag has not moved ----
+    /** The cached photo of [uid] taken at [etag]; an empty array = "the card had no photo then"; null = not cached. */
+    suspend fun photo(uid: String, etag: String?): ByteArray?
+    suspend fun putPhoto(uid: String, etag: String?, bytes: ByteArray)
+    suspend fun removePhoto(uid: String)
 }
+
+/** A photo kept on the phone: [bytes] is a small JPEG, or empty when the card had none at [etag]. */
+@Entity(tableName = "photos")
+data class PhotoRow(@PrimaryKey val uid: String, val etag: String?, val bytes: ByteArray, val at: Long)
 
 // ---- Room ------------------------------------------------------------------------------------------------------------
 
@@ -112,15 +124,29 @@ interface ContactsDao {
     @Insert suspend fun addOp(row: OpRow): Long
     @Upsert suspend fun updateOp(row: OpRow)
     @Query("DELETE FROM ops WHERE id = :id") suspend fun removeOp(id: Long)
+    @Query("SELECT * FROM photos WHERE uid = :uid") suspend fun photo(uid: String): PhotoRow?
+    @Upsert suspend fun putPhoto(row: PhotoRow)
+    @Query("DELETE FROM photos WHERE uid = :uid") suspend fun removePhoto(uid: String)
+    /** Photos of cards no longer in the copy. */
+    @Query("DELETE FROM photos WHERE uid NOT IN (SELECT uid FROM contacts)") suspend fun prunePhotos()
 }
 
-@Database(entities = [ContactRow::class, MetaRow::class, OpRow::class], version = 1, exportSchema = false)
+@Database(entities = [ContactRow::class, MetaRow::class, OpRow::class, PhotoRow::class, PhoneContactRow::class], version = 2, exportSchema = false)
 abstract class ContactsDatabase : RoomDatabase() {
     abstract fun dao(): ContactsDao
+    /** The phone's own imports: their own table and DAO, never read by the sync path. */
+    abstract fun phoneDao(): PhoneContactsDao
 
     companion object {
+        /** 0.8.0: the photos' copies and the phone's imports; the copy and its waiting changes are kept. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `photos` (`uid` TEXT NOT NULL, `etag` TEXT, `bytes` BLOB NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`uid`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `phone_contacts` (`key` TEXT NOT NULL, `name` TEXT NOT NULL, `json` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`key`))")
+            }
+        }
         fun open(context: Context, name: String): ContactsDatabase =
-            Room.databaseBuilder(context.applicationContext, ContactsDatabase::class.java, name).fallbackToDestructiveMigration(dropAllTables = true).build()
+            Room.databaseBuilder(context.applicationContext, ContactsDatabase::class.java, name).addMigrations(MIGRATION_1_2).fallbackToDestructiveMigration(dropAllTables = true).build()
         fun inMemory(context: Context): ContactsDatabase = Room.inMemoryDatabaseBuilder(context.applicationContext, ContactsDatabase::class.java).build()
     }
 }
@@ -140,7 +166,7 @@ class RoomContactsStore(val db: ContactsDatabase) : ContactsStore {
     override suspend fun replaceAll(list: List<Contact>, at: Long) {
         val keep = dao.all().filter { it.full }.associateBy { it.uid }
         dao.replace(list.map { c -> keep[c.uid]?.takeIf { !c.isFull && it.etag == c.etag }?.let { old -> mergeFull(old.model(), c).row() } ?: c.row() })
-        dao.putMeta(MetaRow(FETCHED, at)); bump()
+        dao.putMeta(MetaRow(FETCHED, at)); dao.prunePhotos(); bump()
     }
     override suspend fun contact(uid: String): Contact? = dao.get(uid)?.model()
     override suspend fun put(c: Contact) { dao.upsert(c.row()); bump() }
@@ -150,6 +176,10 @@ class RoomContactsStore(val db: ContactsDatabase) : ContactsStore {
     override suspend fun updateOp(op: PendingOp) { dao.updateOp(op.row()); bump() }
     override suspend fun removeOp(id: Long) { dao.removeOp(id); bump() }
     private fun PendingOp.row() = OpRow(id, kind, uid, body, state, attempts, error, conflict, createdAt)
+    override suspend fun photo(uid: String, etag: String?): ByteArray? = dao.photo(uid)?.takeIf { it.etag == etag }?.bytes
+    // the photos' copies move no version: a row reads its own photo, and a card's etag moves with a new one
+    override suspend fun putPhoto(uid: String, etag: String?, bytes: ByteArray) { dao.putPhoto(PhotoRow(uid, etag, bytes, System.currentTimeMillis())) }
+    override suspend fun removePhoto(uid: String) { dao.removePhoto(uid) }
 
     companion object { const val FETCHED = "fetched_at" }
 }
@@ -157,7 +187,7 @@ class RoomContactsStore(val db: ContactsDatabase) : ContactsStore {
 /** The list's summary over a whole card read before with the same etag: the card's extra fields stay. */
 internal fun mergeFull(full: Contact, summary: Contact): Contact = full.copy(
     name = summary.name, email = summary.email, tel = summary.tel, emails = summary.emails, tels = summary.tels, org = summary.org, title = summary.title,
-    nickname = summary.nickname, starred = summary.starred, labels = summary.labels, birthday = summary.birthday, book = summary.book, updated = summary.updated, etag = summary.etag,
+    nickname = summary.nickname, starred = summary.starred, hasPhoto = summary.hasPhoto, labels = summary.labels, birthday = summary.birthday, book = summary.book, updated = summary.updated, etag = summary.etag,
 )
 
 class InMemoryContactsStore : ContactsStore {
@@ -183,4 +213,8 @@ class InMemoryContactsStore : ContactsStore {
     override suspend fun addOp(op: PendingOp): Long { val id = nextId++; opList += op.copy(id = id); bump(); return id }
     override suspend fun updateOp(op: PendingOp) { val i = opList.indexOfFirst { it.id == op.id }; if (i >= 0) opList[i] = op; bump() }
     override suspend fun removeOp(id: Long) { opList.removeAll { it.id == id }; bump() }
+    private val photos = mutableMapOf<String, Pair<String?, ByteArray>>()
+    override suspend fun photo(uid: String, etag: String?) = photos[uid]?.takeIf { it.first == etag }?.second
+    override suspend fun putPhoto(uid: String, etag: String?, bytes: ByteArray) { photos[uid] = etag to bytes }
+    override suspend fun removePhoto(uid: String) { photos.remove(uid) }
 }

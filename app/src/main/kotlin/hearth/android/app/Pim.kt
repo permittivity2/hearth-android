@@ -15,10 +15,12 @@ import hearth.android.feature.calendar.CalendarDatabase
 import hearth.android.feature.calendar.CalendarRepository
 import hearth.android.feature.calendar.RoomCalendarStore
 import hearth.android.feature.calendar.hasCalendar
+import hearth.android.feature.contacts.ContactsAbilities
 import hearth.android.feature.contacts.ContactsApi
 import hearth.android.feature.contacts.ContactsDatabase
 import hearth.android.feature.contacts.ContactsRepository
 import hearth.android.feature.contacts.RoomContactsStore
+import hearth.android.feature.contacts.RoomPhoneContactsStore
 import hearth.android.feature.contacts.hasContacts
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -43,7 +45,10 @@ object Pim {
         var contactsApi: ContactsApi? = null
         var calendarApi: CalendarApi? = null
         Entry(
-            ContactsRepository({ contactsApi ?: ContactsApi.of(a.client()).also { contactsApi = it } }, RoomContactsStore(cdb), queued), cdb,
+            // 0.8.0: the phone's own imports live in the same file (detach deletes them) but their own table, never sent;
+            // photos and deleting for good follow the suite's index
+            ContactsRepository({ contactsApi ?: ContactsApi.of(a.client()).also { contactsApi = it } }, RoomContactsStore(cdb),
+                phone = RoomPhoneContactsStore(cdb), abilitiesOf = { ContactsAbilities.of(a.index.value) }, onQueued = queued), cdb,
             CalendarRepository({ calendarApi ?: CalendarApi.of(a.client()).also { calendarApi = it } }, RoomCalendarStore(kdb), queued), kdb,
         )
     }
