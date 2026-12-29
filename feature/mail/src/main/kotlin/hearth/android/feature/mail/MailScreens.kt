@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
+import hearth.android.core.api.userMessage
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -400,6 +401,12 @@ fun MessageScreen(
     onReply: (ComposeSeed) -> Unit,
     onOpenFile: (uriString: String, mime: String?) -> Unit,
     onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null,
+    /** The footer's "Add this to your calendar": the app's new-event form filled from the message; null: the link opens as a suite page. */
+    onAddToCalendar: ((MailMessage) -> Unit)? = null,
+    /** Another page of the account's own suite: shown in the app (a page sheet), never in the browser. Null: the browser. */
+    onSuitePage: ((String) -> Unit)? = null,
+    /** The block list in Settings. */
+    onManageBlocked: (() -> Unit)? = null,
 ) {
     val vm: MessageViewModel = viewModel(key = "$mailbox/$uid", factory = viewModelFactory { initializer { MessageViewModel(repo, mailbox, uid, downloader) } })
     val state by vm.state.collectAsStateWithLifecycle()
@@ -407,6 +414,17 @@ fun MessageScreen(
     var menu by remember { mutableStateOf(false) }
     var moveSheet by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
+    var blockSheet by remember { mutableStateOf(false) }
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    // a tap on a link of the text: the suite's own footer links in the app, the suite's other pages in the app, the rest in the browser
+    val onLink: (String) -> Unit = { url ->
+        when (val l = MailLink.classify(url, repo.baseDomain)) {
+            is MailLink.Block -> if (repo.canBlock) blockSheet = true else onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
+            is MailLink.AddToCalendar -> state.message?.let { m -> onAddToCalendar?.invoke(m) } ?: onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
+            is MailLink.Suite -> onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
+            is MailLink.External -> runCatching { uriHandler.openUri(l.url) }
+        }
+    }
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
     LaunchedEffect(state.gone) { if (state.gone) onBack() }
@@ -451,19 +469,22 @@ fun MessageScreen(
             when {
                 state.loading && m == null -> LoadingBox(label = "Reading")
                 m == null -> {}
-                else -> MessageBody(m, saving = state.saving, onSave = { att -> vm.save(att) { f -> onOpenFile(f.uri, f.mimeType) } }, onView = onView)
+                else -> MessageBody(m, saving = state.saving, onSave = { att -> vm.save(att) { f -> onOpenFile(f.uri, f.mimeType) } }, onView = onView, onLink = onLink)
             }
         }
     }
 
     if (confirmTrash) ConfirmDialog("Move to Trash?", "The message goes to the Trash; from the Trash it is deleted for good.", "Trash", onConfirm = { confirmTrash = false; vm.trash() }, onDismiss = { confirmTrash = false }, destructive = true)
+    if (blockSheet) state.message?.let { m ->
+        BlockFromMessageSheet(repo, MailLink.blockable(m, state.rules), onDismiss = { blockSheet = false }, onManage = onManageBlocked?.let { go -> { blockSheet = false; go() } })
+    }
     if (moveSheet) ModalBottomSheet(onDismissRequest = { moveSheet = false }) {
         FolderList(state.mailboxes.filter { it.name != mailbox }, "") { moveSheet = false; vm.moveTo(it) }
     }
 }
 
 @Composable
-private fun MessageBody(m: MailMessage, saving: Set<Int>, onSave: (hearth.android.core.api.MailAttachment) -> Unit, onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null) {
+private fun MessageBody(m: MailMessage, saving: Set<Int>, onSave: (hearth.android.core.api.MailAttachment) -> Unit, onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null, onLink: (String) -> Unit = {}) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(m.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(12.dp))
@@ -491,7 +512,10 @@ private fun MessageBody(m: MailMessage, saving: Set<Int>, onSave: (hearth.androi
         Spacer(Modifier.height(12.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Spacer(Modifier.height(12.dp))
-        SelectionContainer { Text(m.text?.takeIf { it.isNotBlank() } ?: if (m.textFrom == "none") "(this message has no text part)" else "", style = MaterialTheme.typography.bodyLarge) }
+        val body = m.text?.takeIf { it.isNotBlank() } ?: if (m.textFrom == "none") "(this message has no text part)" else ""
+        val linkColor = MaterialTheme.colorScheme.primary
+        val linked = remember(body, linkColor) { linkedText(body, linkColor) { url -> onLink(url) } }
+        SelectionContainer { Text(linked, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("message-body")) }
         if (m.textFrom == "html") Text("Shown as text: the message was HTML.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
         Spacer(Modifier.height(48.dp))
     }
@@ -575,11 +599,6 @@ fun ComposeScreen(
             state.error?.let { ErrorBanner(it) }
             Column(Modifier.padding(horizontal = 16.dp)) {
                 FromRow(state.from, onClick = { picking = true; vm.loadChoices(refresh = true) })
-                // the suite's reply identity (docs/mail.md) rewrites a reply written From the own address to the masked address it answers
-                val masked = seed.from
-                if (seed.inReplyTo != null && masked != null && state.from != null && !state.from.equals(masked, ignoreCase = true) && state.from.equals(state.rules.own, ignoreCase = true))
-                    Text("This reply answers mail that came to $masked: the suite sends such a reply from $masked even when your own address is picked here.",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp).testTag("from-note"))
                 OutlinedTextField(value = to, onValueChange = { to = it }, label = { Text("To") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                     trailingIcon = { if (!showCc) TextButton(onClick = { showCc = true }) { Text("Cc/Bcc") } })
                 if (showCc) {
@@ -788,5 +807,75 @@ private fun OutboxRow(item: OutboxItem, onRetry: () -> Unit, onDiscard: () -> Un
             if (!item.isSent) IconButton(onClick = onDiscard) { Icon(Icons.Default.Delete, "Discard", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+
+/** The text with every web address a link: a tap goes to [onLink] (the screen decides: the app, a suite page, or the browser). */
+fun linkedText(text: String, color: androidx.compose.ui.graphics.Color, onLink: (String) -> Unit): androidx.compose.ui.text.AnnotatedString =
+    androidx.compose.ui.text.buildAnnotatedString {
+        append(text)
+        for (r in MailLink.find(text)) {
+            val url = text.substring(r.first, r.last + 1)
+            addLink(androidx.compose.ui.text.LinkAnnotation.Clickable(url, androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = color, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))) { onLink(url) }, r.first, r.last + 1)
+        }
+    }
+
+/**
+ * The click-to-block link's page, in the app: the message's masked addresses (the ones it came to that are the
+ * account's, not its own address), ticked, and Add to block list -- block-address for each; one blocked already says
+ * so. The account's own address is never offered (that would stop all of its mail).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BlockFromMessageSheet(repo: MailRepository, addresses: List<String>, onDismiss: () -> Unit, onManage: (() -> Unit)?) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var ticked by remember(addresses) { mutableStateOf(addresses.toSet()) }
+    var blocked by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var working by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(addresses) {
+        // which of them are blocked already (the suite's list, filtered by each address)
+        val already = mutableSetOf<String>()
+        for (a in addresses) runCatching { repo.blocked(a) }.getOrNull()?.forEach { b -> if (b.address.equals(a, ignoreCase = true)) already += a }
+        blocked = already; ticked = ticked - already
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.testTag("block-sheet")) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text("Block addresses", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(8.dp))
+            if (addresses.isEmpty()) Text("This message came to your own address only: there is nothing to block here. Your own address cannot be blocked.", style = MaterialTheme.typography.bodyMedium)
+            else {
+                Text("This message was sent to the addresses below. Untick any you do NOT want to block; mail to a blocked address is refused.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                addresses.forEach { a ->
+                    val isBlocked = a in blocked
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !isBlocked && !working) { ticked = if (a in ticked) ticked - a else ticked + a }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(checked = isBlocked || a in ticked, onCheckedChange = { on -> ticked = if (on) ticked + a else ticked - a }, enabled = !isBlocked && !working, modifier = Modifier.testTag("block-tick-$a"))
+                        Column {
+                            Text(a, style = MaterialTheme.typography.bodyLarge)
+                            if (isBlocked) Text("blocked already", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            result?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp).testTag("block-result")) }
+            error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (working) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                else androidx.compose.material3.Button(onClick = {
+                    val want = ticked - blocked
+                    working = true; error = null
+                    scope.launch {
+                        val done = mutableListOf<String>()
+                        for (a in want) runCatching { repo.block(a) }.onSuccess { done += a }.onFailure { e -> error = (error?.let { "$it\n" } ?: "") + "$a: " + e.userMessage() }
+                        blocked = blocked + done; ticked = ticked - done.toSet(); working = false
+                        if (done.isNotEmpty()) result = "Blocked: " + done.joinToString(", ") + ". Mail to " + (if (done.size == 1) "it" else "them") + " is refused from now on."
+                    }
+                }, enabled = (ticked - blocked).isNotEmpty(), modifier = Modifier.testTag("block-add")) { Text("Add to block list") }
+                onManage?.let { TextButton(onClick = it, modifier = Modifier.testTag("block-manage")) { Text("Manage blocked addresses") } }
+            }
+        }
     }
 }

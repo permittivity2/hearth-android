@@ -123,6 +123,7 @@ class HearthFiles(private val suite: Suite, private val http: OkHttpClient) {
         multipart.addFormDataPart("text", request.text)
         request.from?.let { multipart.addFormDataPart("from", it) }
         request.inReplyTo?.let { multipart.addFormDataPart("in_reply_to", it) }
+        request.fromChosen?.let { multipart.addFormDataPart("from_chosen", if (it) "true" else "false") }
         driveIds.forEach { multipart.addFormDataPart("drive_id", it.toString()) }
         for (part in files) multipart.addFormDataPart("file", part.fileName, StreamRequestBody(part) { n -> done += n; progress?.invoke(done, total) })
         val req = Request.Builder().url(suite.api(Abilities.Paths.MAIL_SEND)).post(multipart.build()).build()

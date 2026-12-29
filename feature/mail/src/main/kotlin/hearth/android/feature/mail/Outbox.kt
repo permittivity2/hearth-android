@@ -37,7 +37,9 @@ class OutboxSender(private val repo: MailRepository, private val openAttachment:
     suspend fun sendOne(item: OutboxItem): Outcome {
         val now = System.currentTimeMillis()
         repo.cache.outboxSetState(item.id, OutboxEntity.SENDING, null, attemptsAdded = 1, at = now)
-        val request = SendMailRequest(to = item.to, cc = item.cc, bcc = item.bcc, subject = item.subject, text = item.text, from = item.from, inReplyTo = item.inReplyTo)
+        val request = SendMailRequest(to = item.to, cc = item.cc, bcc = item.bcc, subject = item.subject, text = item.text, from = item.from, inReplyTo = item.inReplyTo,
+            // a From the person picked is kept as it is (hearthd 0.119.0); a default is said to be one, so the suite's reply identity may apply
+            fromChosen = if (item.from != null) item.fromChosen else null)
         return try {
             val result = if (item.attachments.isEmpty() && item.driveIds.isEmpty()) repo.send(request) else {
                 val parts = item.attachments.map { a -> openAttachment(a) ?: throw ApiError(400, "the file ${a.name} is no longer on this phone") }

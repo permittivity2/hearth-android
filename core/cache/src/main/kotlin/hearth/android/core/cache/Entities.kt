@@ -91,6 +91,8 @@ data class OutboxEntity(
     val lastTriedAt: Long?,
     val messageId: String?,
     val savedTo: String?,
+    /** The person picked the From (hearthd 0.119.0 `from_chosen`); null: the menu's default, or a row from before 0.8.0. Added in version 2. */
+    val fromChosen: Boolean? = null,
 ) {
     companion object {
         const val QUEUED = "queued"

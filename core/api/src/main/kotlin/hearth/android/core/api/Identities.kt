@@ -56,6 +56,7 @@ data class DraftSaveRequest(
     val text: String = "",
     val from: String? = null,
     @SerialName("in_reply_to") val inReplyTo: String? = null,
+    @SerialName("from_chosen") val fromChosen: Boolean? = null,
 )
 
 @Serializable

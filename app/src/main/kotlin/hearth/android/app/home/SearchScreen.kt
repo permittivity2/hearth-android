@@ -57,6 +57,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import hearth.android.core.api.SearchAnswer
 import hearth.android.core.api.SearchHit
 import hearth.android.core.api.apiCall
+import hearth.android.core.api.hasAiConsents
+import hearth.android.core.api.searchTakesAi
 import hearth.android.core.api.userMessage
 import hearth.android.core.ui.EmptyState
 import hearth.android.core.ui.ErrorBanner
@@ -89,11 +91,11 @@ sealed interface SearchTarget {
             val url = hit.url
             return when (source) {
                 "mail" -> hit.mailTarget()?.let { (box, uid) -> Message(box, uid) } ?: url?.let { Web(it) }
-                "notes" -> (hit.noteId ?: hit.id ?: url?.let { Regex("/n/(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() })?.let { Note(it) }
+                "notes" -> (hit.noteId ?: hit.numericId ?: url?.let { Regex("/n/(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() })?.let { Note(it) }
                     ?: hit.title?.takeIf { it.isNotBlank() }?.let { NoteByTitle(it, hit.`when`) }
                     ?: url?.let { Web(it) }
                 "files" -> {
-                    val id = hit.id ?: url?.let { Regex("/[df]/(\\d+)(?:[/?#]|$)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+                    val id = hit.numericId ?: url?.let { Regex("/[df]/(\\d+)(?:[/?#]|$)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
                     val name = hit.title ?: "file"
                     when {
                         id == null -> url?.let { Web(it) }
@@ -101,8 +103,9 @@ sealed interface SearchTarget {
                         else -> File(id, name)
                     }
                 }
-                "calendar" -> url?.let { u -> Regex("/([^/?#]+)/([^/?#]+\\.ics)(?:[?#]|$)").find(u)?.let { m -> Event(java.net.URLDecoder.decode(m.groupValues[1], "UTF-8"), java.net.URLDecoder.decode(m.groupValues[2], "UTF-8"), u) } ?: Web(u) }
-                "contacts" -> url?.let { u -> Regex("/c/([^/?#]+)").find(u)?.let { m -> Contact(java.net.URLDecoder.decode(m.groupValues[1], "UTF-8"), u) } ?: Web(u) }
+                // hearthd 0.120.0 names the event (calendar_id, file); older suites only in the link
+                "calendar" -> hit.calendarId?.takeIf { it.isNotBlank() }?.let { c -> hit.file?.takeIf { it.isNotBlank() }?.let { f -> Event(c, f, url) } } ?: url?.let { u -> Regex("/([^/?#]+)/([^/?#]+\\.ics)(?:[?#]|$)").find(u)?.let { m -> Event(java.net.URLDecoder.decode(m.groupValues[1], "UTF-8"), java.net.URLDecoder.decode(m.groupValues[2], "UTF-8"), u) } ?: Web(u) }
+                "contacts" -> (hit.uidText ?: hit.textId)?.let { Contact(it, url) } ?: url?.let { u -> Regex("/c/([^/?#]+)").find(u)?.let { m -> Contact(java.net.URLDecoder.decode(m.groupValues[1], "UTF-8"), u) } ?: Web(u) }
                 else -> url?.let { Web(it) }
             }
         }
@@ -157,32 +160,85 @@ fun snippetText(snippet: String, html: Boolean): AnnotatedString {
     }
 }
 
-data class SearchState(val query: String = "", val loading: Boolean = false, val answer: SearchAnswer? = null, val error: String? = null)
+/**
+ * Whether Ask (the search's AI, `ai=1`) may be offered: [READY] when the account agreed to the search's notice and the
+ * suite runs it; [NEEDS_AGREEMENT] when it could but the account has not agreed (a pointer to Settings > AI approvals);
+ * [NONE] when the suite has no Ask at all (nothing is shown).
+ */
+enum class AskAvailability { NONE, NEEDS_AGREEMENT, READY;
+    companion object {
+        fun of(consents: hearth.android.core.api.AiConsents?, searchTakesAi: Boolean): AskAvailability {
+            if (!searchTakesAi || consents == null || !consents.ai) return NONE
+            val c = consents.items.firstOrNull { it.use == hearth.android.core.api.AiConsent.SEARCH } ?: return NONE
+            return when { !c.available -> NONE; c.inForce -> READY; else -> NEEDS_AGREEMENT }
+        }
+    }
+}
 
-/** The suite's one search (`search`), asked when the person presses Search. */
-class SearchViewModel(private val ask: suspend (String) -> SearchAnswer) : ViewModel() {
+data class SearchState(
+    val query: String = "", val loading: Boolean = false, val answer: SearchAnswer? = null, val error: String? = null,
+    val ask: AskAvailability = AskAvailability.NONE,
+    /** The "Use AI" box (shown only when [ask] is READY). */
+    val useAi: Boolean = false,
+    /** Whether the answer on the screen was an Ask. */
+    val asked: Boolean = false,
+)
+
+/** The suite's one search (`search`), asked when the person presses Search; with "Use AI" ticked, Ask (`ai=1`). */
+class SearchViewModel(
+    private val ask: suspend (String, Boolean) -> SearchAnswer,
+    private val consents: (suspend () -> hearth.android.core.api.AiConsents?)? = null,
+    private val searchTakesAi: Boolean = false,
+) : ViewModel() {
     private val _state = MutableStateFlow(SearchState())
     val state: StateFlow<SearchState> = _state.asStateFlow()
     private var job: Job? = null
 
+    init { refreshAsk() }
+
+    /** Asks the suite whether Ask is agreed to (the screen comes back from Settings: asked again). */
+    fun refreshAsk() {
+        val c = consents ?: return
+        viewModelScope.launch {
+            val a = AskAvailability.of(runCatching { c() }.getOrNull(), searchTakesAi)
+            _state.update { it.copy(ask = a, useAi = it.useAi && a == AskAvailability.READY) }
+        }
+    }
+
+    fun setUseAi(on: Boolean) { _state.update { it.copy(useAi = on && it.ask == AskAvailability.READY) } }
+
     fun search(q: String) {
         val query = q.trim()
         job?.cancel()
-        if (query.isEmpty()) { _state.value = SearchState(); return }
+        if (query.isEmpty()) { _state.update { SearchState(ask = it.ask, useAi = it.useAi) }; return }
+        val ai = _state.value.useAi && _state.value.ask == AskAvailability.READY
         _state.update { it.copy(query = query, loading = true, error = null) }
         job = viewModelScope.launch {
-            runCatching { ask(query) }
-                .onSuccess { a -> _state.update { it.copy(loading = false, answer = a) } }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
+            runCatching { ask(query, ai) }
+                .onSuccess { a -> _state.update { it.copy(loading = false, answer = a, asked = ai) } }
+                .onFailure { e ->
+                    // agreement withdrawn elsewhere: the box goes and the pointer shows
+                    val consent = (e as? hearth.android.core.api.ApiError)?.let { it.isConflict && it.details?.get("consent_required") != null } == true
+                    _state.update { it.copy(loading = false, error = e.userMessage(), ask = if (consent) AskAvailability.NEEDS_AGREEMENT else it.ask, useAi = if (consent) false else it.useAi) }
+                }
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchScreen(graph: hearth.android.app.HearthGraph, onOpen: (SearchTarget) -> Unit, invites: hearth.android.core.ui.InviteBoxModel? = null) {
-    val vm: SearchViewModel = viewModel(factory = viewModelFactory { initializer { SearchViewModel { q -> apiCall { graph.client().api.search(q = q) } } } })
+fun SearchScreen(graph: hearth.android.app.HearthGraph, onOpen: (SearchTarget) -> Unit, invites: hearth.android.core.ui.InviteBoxModel? = null, onAiSettings: (() -> Unit)? = null) {
+    val index = graph.current().index.value
+    val vm: SearchViewModel = viewModel(factory = viewModelFactory { initializer {
+        SearchViewModel(
+            ask = { q, ai -> apiCall { graph.client().api.search(q = q, ai = if (ai) 1 else null) } },
+            consents = if (index.hasAiConsents) ({ apiCall { graph.client().api.aiConsents() } }) else null,
+            searchTakesAi = index.searchTakesAi,
+        )
+    } })
     val state by vm.state.collectAsStateWithLifecycle()
+    // back from Settings > AI approvals: asked again
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { vm.refreshAsk(); onPauseOrDispose { } }
     var query by rememberSaveable { mutableStateOf("") }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Search") }, actions = { invites?.let { hearth.android.core.ui.InviteAction(it) } }) }) { padding ->
@@ -196,6 +252,20 @@ fun SearchScreen(graph: hearth.android.app.HearthGraph, onOpen: (SearchTarget) -
                 keyboardActions = KeyboardActions(onSearch = { vm.search(query) }),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("search-box"),
             )
+            when (state.ask) {
+                AskAvailability.READY -> Row(Modifier.fillMaxWidth().clickable { vm.setUseAi(!state.useAi) }.padding(horizontal = 8.dp).testTag("use-ai"), verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(checked = state.useAi, onCheckedChange = { vm.setUseAi(it) })
+                    Text("Use AI", style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.width(8.dp))
+                    Text("the AI answers from what the search finds", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                AskAvailability.NEEDS_AGREEMENT -> Text(
+                    "To ask the AI, agree to its notice in Settings > AI approvals.",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = onAiSettings != null) { onAiSettings?.invoke() }.padding(horizontal = 16.dp, vertical = 6.dp).testTag("ai-pointer"),
+                )
+                AskAvailability.NONE -> {}
+            }
             state.error?.let { ErrorBanner(it, onRetry = { vm.search(query) }) }
             val answer = state.answer
             when {
@@ -203,8 +273,10 @@ fun SearchScreen(graph: hearth.android.app.HearthGraph, onOpen: (SearchTarget) -
                 answer == null -> EmptyState("Search everything", detail = "One search over your mail, notes, files, calendar and contacts -- whatever the suite runs.", icon = Icons.Default.Search)
                 else -> {
                     val sources = (SearchTarget.ORDER.filter { it in answer.results } + answer.results.keys.filter { it !in SearchTarget.ORDER })
-                    if (sources.all { answer.results[it]?.hits.isNullOrEmpty() }) EmptyState("Nothing found for \"${state.query}\"", icon = Icons.Default.Search)
+                    val ai = answer.answer
+                    if (sources.all { answer.results[it]?.hits.isNullOrEmpty() } && ai == null) EmptyState("Nothing found for \"${state.query}\"", icon = Icons.Default.Search)
                     else LazyColumn(Modifier.fillMaxSize().testTag("search-results")) {
+                        if (ai != null) item(key = "ai-answer") { AskAnswer(ai, onOpen) }
                         sources.forEach { source ->
                             val r = answer.results[source] ?: return@forEach
                             if (r.hits.isEmpty() && r.error == null) return@forEach
@@ -248,5 +320,37 @@ private fun HitRow(hit: SearchHit, icon: ImageVector, enabled: Boolean, onClick:
             Text(hit.`when`?.let { formatStamp(it) } ?: "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+
+/** Ask's answer above the results: the words, then the sources it cited, each opening in the app like a hit. */
+@Composable
+private fun AskAnswer(ai: hearth.android.core.api.SearchAsk, onOpen: (SearchTarget) -> Unit) {
+    androidx.compose.material3.Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("ai-answer")) {
+        Column(Modifier.padding(14.dp)) {
+            Text("AI answer", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.size(6.dp))
+            val words = ai.answer?.takeIf { it.isNotBlank() } ?: ai.stateWords ?: "No answer."
+            androidx.compose.foundation.text.selection.SelectionContainer { Text(words, style = MaterialTheme.typography.bodyLarge) }
+            if (ai.cited.isNotEmpty()) {
+                Spacer(Modifier.size(10.dp))
+                Text("Sources", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ai.cited.forEach { hit ->
+                    val source = hit.source ?: hit.kind ?: ""
+                    val target = SearchTarget.of(source, hit)
+                    Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(onOpen) }.padding(vertical = 6.dp).testTag("ai-cited"), verticalAlignment = Alignment.CenterVertically) {
+                        Text(hit.n?.let { "[$it]" } ?: "-", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(32.dp))
+                        Icon(iconFor(source, hit), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(hit.title?.takeIf { it.isNotBlank() } ?: "(untitled)", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(SearchTarget.label(source), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Text("Written by the AI from your own things; check what matters.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+        }
     }
 }

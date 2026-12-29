@@ -32,6 +32,8 @@ data class OutboxItem(
     val subject: String = "",
     val text: String = "",
     val from: String? = null,
+    /** The person picked [from] in the menu (sent as `from_chosen`); false: the menu's default, which the suite may change. */
+    val fromChosen: Boolean = false,
     val inReplyTo: String? = null,
     val attachments: List<OutboxAttachment> = emptyList(),
     val driveIds: List<Long> = emptyList(),
@@ -127,12 +129,12 @@ class RoomMailCache(private val cache: HearthCache) : MailCache {
         fun OutboxItem.toEntity() = OutboxEntity(
             id = id, to = CacheJson.encode(to), cc = CacheJson.encode(cc), bcc = CacheJson.encode(bcc), subject = subject, text = text, sender = from, inReplyTo = inReplyTo,
             attachments = HearthJson.encodeToString(attachmentsSerializer, this.attachments), driveIds = CacheJson.encodeLongs(driveIds), createdAt = createdAt, state = state, error = error,
-            attempts = attempts, lastTriedAt = lastTriedAt, messageId = messageId, savedTo = savedTo,
+            attempts = attempts, lastTriedAt = lastTriedAt, messageId = messageId, savedTo = savedTo, fromChosen = fromChosen,
         )
         fun OutboxEntity.toItem() = OutboxItem(
             id = id, to = CacheJson.decode(to), cc = CacheJson.decode(cc), bcc = CacheJson.decode(bcc), subject = subject, text = text, from = sender, inReplyTo = inReplyTo,
             attachments = runCatching { HearthJson.decodeFromString(attachmentsSerializer, this.attachments) }.getOrDefault(emptyList()), driveIds = CacheJson.decodeLongs(driveIds), createdAt = createdAt,
-            state = state, error = error, attempts = attempts, lastTriedAt = lastTriedAt, messageId = messageId, savedTo = savedTo,
+            state = state, error = error, attempts = attempts, lastTriedAt = lastTriedAt, messageId = messageId, savedTo = savedTo, fromChosen = fromChosen == true,
         )
     }
 }

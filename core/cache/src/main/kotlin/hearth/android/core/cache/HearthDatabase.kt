@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 
 @Database(
     entities = [MailboxEntity::class, MailHeaderEntity::class, StampEntity::class, NoteEntity::class, DriveItemEntity::class, OutboxEntity::class, PollStateEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class HearthDatabase : RoomDatabase() {
@@ -23,9 +23,16 @@ abstract class HearthDatabase : RoomDatabase() {
     companion object {
         const val NAME = "hearth-cache.db"
 
+        /** 0.8.0: the outbox remembers whether the From was picked (`from_chosen`). */
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) { db.execSQL("ALTER TABLE outbox ADD COLUMN fromChosen INTEGER") }
+        }
+
         fun open(context: Context, name: String = NAME): HearthDatabase =
             Room.databaseBuilder(context.applicationContext, HearthDatabase::class.java, name)
                 // the cache is a copy of the suite's answers: a schema change throws it away and refetches
+                // ... but the outbox holds unsent mail: a column added to it is a real migration
+                .addMigrations(MIGRATION_1_2)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
 

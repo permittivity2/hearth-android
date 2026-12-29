@@ -20,6 +20,8 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Search
 import hearth.android.core.api.hasSearch
 import hearth.android.core.api.hasInvites
+import hearth.android.core.api.hasMailIdentities
+import hearth.android.core.api.hasBlocks
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -34,6 +36,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.viewmodel.initializer
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -80,7 +97,53 @@ import hearth.android.feature.mail.ComposeSeed
 import hearth.android.app.Pim
 import kotlinx.coroutines.launch
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector)
+internal data class Tab(val route: String, val label: String, val icon: ImageVector) {
+    /** The route's root: what the order is kept by. */
+    val key: String get() = route.substringBefore('/').substringBefore('?')
+}
+
+/**
+ * One tab of the bar (or the rail on a tablet): a tap opens it; a long press offers to move it left or right (up or down
+ * on the rail) and to put the default order back.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun TabButton(tab: Tab, selected: Boolean, vertical: Boolean, canLeft: Boolean, canRight: Boolean, onClick: () -> Unit, onMove: (Int) -> Unit, onReset: () -> Unit, modifier: Modifier = Modifier) {
+    var menu by remember { mutableStateOf(false) }
+    val colors = androidx.compose.material3.MaterialTheme.colorScheme
+    Box(modifier.testTag("tab-${tab.key}").semantics(mergeDescendants = true) { this.selected = selected; role = androidx.compose.ui.semantics.Role.Tab }
+        .combinedClickable(onClick = onClick, onLongClick = { if (tab.key != "more") menu = true }, onLongClickLabel = "Move ${tab.label}")
+        .padding(vertical = if (vertical) 6.dp else 10.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.background(if (selected) colors.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).padding(horizontal = 18.dp, vertical = 4.dp)) {
+                Icon(tab.icon, contentDescription = tab.label, tint = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant)
+            }
+            Text(tab.label, maxLines = 1, style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = if (selected) colors.onSurface else colors.onSurfaceVariant)
+        }
+        androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (canLeft) androidx.compose.material3.DropdownMenuItem(text = { Text(if (vertical) "Move up" else "Move left") }, leadingIcon = { Icon(if (vertical) Icons.Default.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowLeft, null) },
+                onClick = { menu = false; onMove(-1) }, modifier = Modifier.testTag("move-left"))
+            if (canRight) androidx.compose.material3.DropdownMenuItem(text = { Text(if (vertical) "Move down" else "Move right") }, leadingIcon = { Icon(if (vertical) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                onClick = { menu = false; onMove(1) }, modifier = Modifier.testTag("move-right"))
+            androidx.compose.material3.DropdownMenuItem(text = { Text("Default order") }, onClick = { menu = false; onReset() }, modifier = Modifier.testTag("order-reset"))
+        }
+    }
+}
+
+/** Settings' own screens; under `settings/` so the Settings tab stays lit. */
+object SettingsRoutes {
+    const val BLOCKED = "settings/blocked"
+    const val IDENTITIES = "settings/identities"
+    const val IDENTITY = "settings/identity?id={id}"
+    const val AI = "settings/ai"
+    fun identity(id: Long) = "settings/identity?id=$id"
+}
+
+private const val SUITE_PAGE = "suite/page"
+
+/** The new-event form filled from a mail (the footer's "Add this to your calendar"): its subject, its sender, date and text. */
+private fun calendarFromMail(m: hearth.android.core.api.MailMessage): String =
+    CalendarRoutes.edit(day = java.time.LocalDate.now())
 
 private const val DRIVE_PICK = "drive/pick"
 private const val ACCOUNTS = "accounts"
@@ -140,7 +203,7 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
     LaunchedEffect(open) { if (open != null && index.hasMail) { nav.navigate(MailRoutes.message(open.mailbox, open.uid)); onOpenTaken() } }
     // the active account's invite box (hearthd 0.113.0); a suite without the abilities shows none
     val invites = if (index.hasInvites) acct.invites else null
-    val tabs = buildList {
+    val all = buildList {
         if (index.hasMail) add(Tab(MailRoutes.LIST, "Mail", Icons.Default.Email))
         if (index.hasCalendar) add(Tab(CalendarRoutes.HOME, "Calendar", Icons.Default.CalendarMonth))
         if (index.hasContacts) add(Tab(ContactsRoutes.LIST, "Contacts", Icons.Default.Contacts))
@@ -149,40 +212,75 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
         if (index.hasSearch) add(Tab("search", "Search", Icons.Default.Search))
         add(Tab("chat", "Chat", Icons.AutoMirrored.Filled.Chat))
         add(Tab("settings", "Settings", Icons.Default.Settings))
+    }.associateBy { it.key }
+    // the order (0.8.0): the account's own, kept on this phone, else Search, Mail, Chat, Calendar, Drive, Contacts, Notes; Settings last
+    var saved by remember(acct.baseDomain) { mutableStateOf(graph.tabOrders.load(acct.baseDomain)) }
+    val tabs = TabOrder.arrange(all.keys, saved).mapNotNull { all[it] }
+    fun move(tab: Tab, delta: Int) {
+        val next = TabOrder.move(tabs.map { it.key }, saved, tab.key, delta)
+        graph.tabOrders.save(acct.baseDomain, next); saved = next
     }
+    fun resetOrder() { graph.tabOrders.reset(acct.baseDomain); saved = null }
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination
-    fun isOn(tab: Tab) = current?.hierarchy?.any { it.route?.substringBefore('/')?.substringBefore('?') == tab.route.substringBefore('/') } == true
+    fun isOn(tab: Tab) = current?.hierarchy?.any { it.route?.substringBefore('/')?.substringBefore('?') == tab.key } == true
     fun go(tab: Tab) = nav.navigate(tab.route) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
     // a phone shows five tabs and More (the rest) once the suite offers more than six; a tablet shows them all in a rail
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     val (primary, more) = if (wide || tabs.size <= 6) tabs to emptyList() else tabs.take(5) to tabs.drop(5)
+    val keys = tabs.map { it.key }
     Scaffold(
         bottomBar = {
-            if (!wide) NavigationBar {
-                primary.forEach { tab -> NavigationBarItem(selected = isOn(tab), onClick = { go(tab) }, icon = { Icon(tab.icon, contentDescription = tab.label) }, label = { Text(tab.label, maxLines = 1) }) }
+            if (!wide) androidx.compose.material3.NavigationBar {
+                primary.forEach { tab ->
+                    TabButton(tab, selected = isOn(tab), vertical = false, canLeft = TabOrder.canMove(keys, tab.key, -1), canRight = TabOrder.canMove(keys, tab.key, 1),
+                        onClick = { go(tab) }, onMove = { d -> move(tab, d) }, onReset = ::resetOrder, modifier = Modifier.weight(1f))
+                }
                 if (more.isNotEmpty()) {
                     var open by remember { mutableStateOf(false) }
                     val on = more.firstOrNull { isOn(it) }
-                    NavigationBarItem(selected = on != null, onClick = { open = true }, label = { Text(on?.label ?: "More", maxLines = 1) }, icon = {
-                        androidx.compose.foundation.layout.Box {
-                            Icon(on?.icon ?: Icons.Default.MoreHoriz, contentDescription = "More")
-                            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                                more.forEach { tab -> androidx.compose.material3.DropdownMenuItem(text = { Text(tab.label) }, leadingIcon = { Icon(tab.icon, null) }, onClick = { open = false; go(tab) }) }
+                    Box(Modifier.weight(1f)) {
+                        TabButton(Tab("more", on?.label ?: "More", on?.icon ?: Icons.Default.MoreHoriz), selected = on != null, vertical = false, canLeft = false, canRight = false,
+                            onClick = { open = true }, onMove = {}, onReset = ::resetOrder)
+                        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            more.forEach { tab ->
+                                androidx.compose.material3.DropdownMenuItem(text = { Text(tab.label) }, leadingIcon = { Icon(tab.icon, null) }, onClick = { open = false; go(tab) },
+                                    modifier = Modifier.testTag("more-${tab.key}"),
+                                    trailingIcon = {
+                                        // the tabs under More move too: left takes one into the bar's last place
+                                        Row {
+                                            if (TabOrder.canMove(keys, tab.key, -1)) IconButton(onClick = { move(tab, -1) }, modifier = Modifier.testTag("more-left-${tab.key}")) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Move ${tab.label} left") }
+                                            if (TabOrder.canMove(keys, tab.key, 1)) IconButton(onClick = { move(tab, 1) }, modifier = Modifier.testTag("more-right-${tab.key}")) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Move ${tab.label} right") }
+                                        }
+                                    })
                             }
                         }
-                    })
+                    }
                 }
             }
         },
     ) { padding ->
         androidx.compose.foundation.layout.Row(Modifier.padding(padding).consumeWindowInsets(padding)) {
         if (wide) androidx.compose.material3.NavigationRail {
-            tabs.forEach { tab -> androidx.compose.material3.NavigationRailItem(selected = isOn(tab), onClick = { go(tab) }, icon = { Icon(tab.icon, contentDescription = tab.label) }, label = { Text(tab.label, maxLines = 1) }) }
+            tabs.forEach { tab ->
+                TabButton(tab, selected = isOn(tab), vertical = true, canLeft = TabOrder.canMove(keys, tab.key, -1), canRight = TabOrder.canMove(keys, tab.key, 1),
+                    onClick = { go(tab) }, onMove = { d -> move(tab, d) }, onReset = ::resetOrder)
+            }
         }
-        NavHost(nav, startDestination = tabs.first().route, modifier = Modifier.weight(1f)) {
+        // Mail is the tab the app opens on, wherever the person put it
+        val start = (all[MailRoutes.LIST] ?: tabs.first()).route
+        NavHost(nav, startDestination = start, modifier = Modifier.weight(1f)) {
             if (index.hasMail) mailGraph(nav, acct.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null, accountControl = accountControl, invites = invites,
-                onViewAttachment = { mailbox, uid, a -> nav.navigate("mail/attachment/${Uri.encode(mailbox)}/$uid/${a.index}?name=${Uri.encode(a.name ?: "")}&type=${Uri.encode(a.type ?: "")}") })
+                onViewAttachment = { mailbox, uid, a -> nav.navigate("mail/attachment/${Uri.encode(mailbox)}/$uid/${a.index}?name=${Uri.encode(a.name ?: "")}&type=${Uri.encode(a.type ?: "")}") },
+                // the footer links of a mail (0.8.0): "Add this to your calendar" opens the app's event form, the suite's other pages an in-app page
+                onAddToCalendar = if (index.hasCalendar) ({ m -> nav.navigate(calendarFromMail(m)) }) else null,
+                onSuitePage = { url -> nav.navigate(SUITE_PAGE + "?url=" + Uri.encode(url)) },
+                onManageBlocked = if (index.hasBlocks) ({ nav.navigate(SettingsRoutes.BLOCKED) }) else null)
+            composable("$SUITE_PAGE?url={url}", arguments = listOf(navArgument("url") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                val url = entry.arguments?.getString("url") ?: ""
+                hearth.android.core.ui.SuitePageScreen(url, isSuite = { u -> hearth.android.feature.mail.MailLink.classify(u, acct.baseDomain) !is hearth.android.feature.mail.MailLink.External },
+                    onExternal = { u -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u))) } }, onClose = { nav.popBackStack() })
+            }
             if (index.hasDrive) {
                 composable("drive") { DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, invites = invites, onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") }) }
                 composable("drive/view/{id}?name={name}&kind={kind}", arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("name") { type = NavType.StringType; defaultValue = "" }, navArgument("kind") { type = NavType.StringType; defaultValue = "" })) { entry ->
@@ -246,10 +344,25 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                         is SearchTarget.Contact -> if (index.hasContacts) nav.navigate(ContactsRoutes.contact(t.uid)) else t.url?.let { u -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u))) } }
                         is SearchTarget.Web -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(t.url))) }
                     }
-                }, invites = invites)
+                }, invites = invites, onAiSettings = { nav.navigate(SettingsRoutes.AI) })
             }
             composable("chat") { ChatScreen(invites = invites) }
-            composable("settings") { SettingsScreen(graph, acct, onAbout = { nav.navigate("about") }, onModifyDomains = { nav.navigate(ACCOUNTS) }, invites = invites) }
+            composable("settings") { SettingsScreen(graph, acct, onAbout = { nav.navigate("about") }, onModifyDomains = { nav.navigate(ACCOUNTS) }, invites = invites, onOpen = { nav.navigate(it) }) }
+            // Settings' own screens (0.8.0): the block list, the identities, the AI approvals -- in the app, over the API
+            val settingsSource = AccountSettingsSource.of({ acct.client() }, { acct.index.value.hasMailIdentities })
+            composable(SettingsRoutes.BLOCKED) { BlockedScreen(settingsSource, onBack = { nav.popBackStack() }) }
+            composable(SettingsRoutes.AI) { AiApprovalsScreen(settingsSource, onBack = { nav.popBackStack() }) }
+            composable(SettingsRoutes.IDENTITIES) { entry ->
+                val vm: IdentitiesViewModel = androidx.lifecycle.viewmodel.compose.viewModel(entry, factory = androidx.lifecycle.viewmodel.viewModelFactory { initializer { IdentitiesViewModel(settingsSource) } })
+                IdentitiesScreen(vm, onBack = { nav.popBackStack() }, onOpen = { nav.navigate(SettingsRoutes.identity(it.id)) }, onNew = { nav.navigate(SettingsRoutes.identity(0)) })
+            }
+            composable(SettingsRoutes.IDENTITY, arguments = listOf(navArgument("id") { type = NavType.LongType; defaultValue = 0L })) { entry ->
+                val id = entry.arguments?.getLong("id") ?: 0L
+                val parent = remember(entry) { runCatching { nav.getBackStackEntry(SettingsRoutes.IDENTITIES) }.getOrNull() }
+                val list: IdentitiesViewModel? = parent?.let { androidx.lifecycle.viewmodel.compose.viewModel(it, factory = androidx.lifecycle.viewmodel.viewModelFactory { initializer { IdentitiesViewModel(settingsSource) } }) }
+                val row = if (id == 0L) null else list?.state?.value?.items?.firstOrNull { it.id == id }
+                IdentityEditScreen(settingsSource, row, onBack = { nav.popBackStack() }, onSaved = { r -> list?.changed(r) }, onDeleted = { i -> list?.removed(i) })
+            }
             composable(ACCOUNTS) {
                 val scope = rememberCoroutineScope()
                 ModifyDomainsScreen(rows, onBack = { nav.popBackStack() }, onAttach = { nav.navigate(ATTACH) }, onSwitch = { graph.switchTo(it) },

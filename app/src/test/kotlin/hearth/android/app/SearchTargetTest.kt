@@ -11,7 +11,7 @@ import org.junit.Test
 
 class SearchTargetTest {
     @Test fun `a mail hit opens its message, from its fields or its webmail link`() {
-        assertEquals(SearchTarget.Message("INBOX", 42), SearchTarget.of("mail", SearchHit(folder = "INBOX", uid = 42, url = "https://webmail.example.test/?_uid=1")))
+        assertEquals(SearchTarget.Message("INBOX", 42), SearchTarget.of("mail", SearchHit(folder = "INBOX", uid = kotlinx.serialization.json.JsonPrimitive(42), url = "https://webmail.example.test/?_uid=1")))
         assertEquals(SearchTarget.Message("Work/2026", 7), SearchTarget.of("mail", SearchHit(url = "https://webmail.example.test/?_task=mail&_mbox=Work%2F2026&_uid=7&_action=show")))
     }
 
@@ -39,7 +39,7 @@ class SearchTargetTest {
         assertEquals(SearchTarget.NoteByTitle("Butter", "2026-12-01 09:00"), SearchTarget.of("notes", SearchHit(kind = "note", title = "Butter", snippet = "", `when` = "2026-12-01 09:00")))
         assertEquals(SearchTarget.NoteByTitle("Butter", null), SearchTarget.of("notes", SearchHit(kind = "note", title = "Butter", snippet = "-")))
         assertEquals(SearchTarget.Note(31), SearchTarget.of("notes", SearchHit(kind = "note", title = "Butter", noteId = 31)))
-        assertEquals(SearchTarget.File(57, "a.jpg"), SearchTarget.of("files", SearchHit(kind = "file", title = "a.jpg", id = 57)))
+        assertEquals(SearchTarget.File(57, "a.jpg"), SearchTarget.of("files", SearchHit(kind = "file", title = "a.jpg", id = kotlinx.serialization.json.JsonPrimitive(57))))
     }
 
     @Test fun `the note a title names is found by its title or first line or Untitled and the minute breaks a tie`() {

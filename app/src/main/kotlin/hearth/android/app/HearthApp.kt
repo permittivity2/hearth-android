@@ -203,6 +203,8 @@ class HearthGraph(private val app: Application) {
     val downloader = MediaStoreDownloader(app)
 
     val settings = AppSettings(app.getSharedPreferences("hearth-settings", Context.MODE_PRIVATE))
+    /** Each account's tab order (0.8.0), kept on this phone. */
+    val tabOrders = hearth.android.app.home.TabOrderStore(app.getSharedPreferences("hearth-tabs", Context.MODE_PRIVATE))
     val notifier = MailNotifier(app)
     val jobs = BackgroundJobs(app)
 

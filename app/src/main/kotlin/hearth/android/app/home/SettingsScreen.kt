@@ -49,11 +49,14 @@ import hearth.android.core.ui.SectionLabel
 import hearth.android.app.ThemeChoice
 import androidx.compose.ui.platform.testTag
 import hearth.android.core.ui.formatBytes
+import hearth.android.core.api.hasBlocks
+import hearth.android.core.api.hasIdentityRows
+import hearth.android.core.api.hasAiConsents
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, onModifyDomains: () -> Unit = {}, invites: hearth.android.core.ui.InviteBoxModel? = null) {
+fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, onModifyDomains: () -> Unit = {}, invites: hearth.android.core.ui.InviteBoxModel? = null, onOpen: (String) -> Unit = {}) {
     val session = acct.session
     val account by acct.account.collectAsStateWithLifecycle()
     val index by acct.index.collectAsStateWithLifecycle()
@@ -80,6 +83,15 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
             KeyValueRow("This app may", session?.tokens?.scope?.replace("offline_access", "stay connected") ?: "")
             ListRow("Hearth Domains", subtitle = "${attached.size} attached: ${attached.joinToString(", ") { it.baseDomain }}. Attach another or detach one.", modifier = Modifier.clickable(onClick = onModifyDomains).testTag("settings-domains"))
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+            // the account's own settings, in the app (0.8.0); each only where the suite lists its abilities
+            if (index.hasBlocks || index.hasIdentityRows || index.hasAiConsents) {
+                SectionLabel("Mail and privacy")
+                if (index.hasIdentityRows) ListRow("Identities", subtitle = "Every From line you write with: name, organization, reply-to, Bcc, signature, the default.", modifier = Modifier.clickable { onOpen(SettingsRoutes.IDENTITIES) }.testTag("settings-identities"))
+                if (index.hasBlocks) ListRow("Blocked addresses", subtitle = "Your addresses whose mail is refused; block or unblock one.", modifier = Modifier.clickable { onOpen(SettingsRoutes.BLOCKED) }.testTag("settings-blocked"))
+                if (index.hasAiConsents) ListRow("AI approvals", subtitle = "What may be sent to the suite's AI service, and your agreement to each use.", modifier = Modifier.clickable { onOpen(SettingsRoutes.AI) }.testTag("settings-ai"))
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            }
 
             SectionLabel("Look")
             var themeMenu by remember { mutableStateOf(false) }
@@ -115,7 +127,7 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
 
             SectionLabel("On the web")
             suite?.let { s ->
-                ListRow("Your account page", subtitle = "Connected apps, the second factor, blocked addresses, sessions.", modifier = Modifier.clickable { open(s.accountBase.toString()) })
+                ListRow("Your account page", subtitle = "Connected apps, the second factor, sessions, tokens.", modifier = Modifier.clickable { open(s.accountBase.toString()) })
                 ListRow("The API reference", subtitle = s.referenceUrl, modifier = Modifier.clickable { open(s.referenceUrl) })
             }
             ListRow("About ${graph.appName}", subtitle = "Version ${BuildConfig.VERSION_NAME}, licence, source", modifier = Modifier.clickable(onClick = onAbout))

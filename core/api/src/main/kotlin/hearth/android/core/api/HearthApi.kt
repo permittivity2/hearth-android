@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonElement
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -44,8 +45,20 @@ interface HearthApi {
     /** `mail-changes` (UpcomingAbilities): what changed in the folders since the cursor; used only when the index lists it. */
     @GET(UpcomingAbilities.Paths.MAIL_CHANGES) suspend fun mailChanges(@Query("since") since: String? = null, @Query("mailboxes") mailboxes: String? = null): MailChanges
 
-    // ---- search (one box over everything; `in` narrows to a source) ----
-    @GET(Abilities.Paths.SEARCH) suspend fun search(@Query("q") q: String, @Query("in") sources: List<String>? = null, @Query("from") from: String? = null, @Query("to") to: String? = null): SearchAnswer
+    // ---- search (one box over everything; `in` narrows to a source; `ai=1` is Ask, hearthd 0.120.0) ----
+    @GET(Abilities.Paths.SEARCH) suspend fun search(@Query("q") q: String, @Query("in") sources: List<String>? = null, @Query("from") from: String? = null, @Query("to") to: String? = null, @Query("ai") ai: Int? = null): SearchAnswer
+
+    // ---- the account's settings (AccountSettings.kt) ----
+    @GET(Abilities.Paths.BLOCKED_LIST) suspend fun blockedList(@Query("q") q: String? = null): BlockedList
+    @POST(Abilities.Paths.BLOCK_ADDRESS) suspend fun blockAddress(@Body body: BlockRequest): BlockResult
+    @DELETE(Abilities.Paths.UNBLOCK_ADDRESS) suspend fun unblockAddress(@Path("address") address: String): BlockResult
+    @GET(Abilities.Paths.MAIL_IDENTITY_LIST) suspend fun identityList(@Query("q") q: String? = null, @Query("limit") limit: Int? = null, @Query("offset") offset: Int? = null): IdentityList
+    @POST(Abilities.Paths.MAIL_IDENTITY_CREATE) suspend fun identityCreate(@Body body: IdentityWrite): IdentityRow
+    @PATCH(Abilities.Paths.MAIL_IDENTITY_UPDATE) suspend fun identityUpdate(@Path("id") id: Long, @Body body: IdentityWrite): IdentityRow
+    @DELETE(Abilities.Paths.MAIL_IDENTITY_DELETE) suspend fun identityDelete(@Path("id") id: Long): JsonElement
+    @GET(Abilities.Paths.AI_CONSENTS) suspend fun aiConsents(): AiConsents
+    @POST(Abilities.Paths.AI_CONSENT_AGREE) suspend fun aiConsentAgree(@Path("use") use: String, @Body body: AiAgreeRequest): AiConsent
+    @DELETE(Abilities.Paths.AI_CONSENT_WITHDRAW) suspend fun aiConsentWithdraw(@Path("use") use: String): AiConsent
 
     // ---- drive (by id; the top folder has no id and is asked with none) ----
     @GET(Abilities.Paths.DRIVE_LIST) suspend fun driveList(@Query("id") id: Long? = null): DriveListing

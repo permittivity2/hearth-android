@@ -51,6 +51,15 @@ class MailRepository(
     /** The From menu's list, asked once per account (the app hands the account's own book in, so it outlives a screen). */
     val identities: IdentityBook = book ?: IdentityBook { if (index().hasMailIdentities) apiCall { client.api.mailIdentities() } else null }
 
+    /** The base domain of this account's suite: a link under it is the suite's own (MailLink). */
+    val baseDomain: String get() = client.suite.baseDomain
+    /** Whether the suite takes block-address (a footer's block link is then handled in the app). */
+    val canBlock: Boolean get() = index().has(hearth.android.core.api.Abilities.Ids.BLOCK_ADDRESS)
+    /** Blocks one masked address of the account (block-address): mail to it is refused from then on. */
+    suspend fun block(address: String): hearth.android.core.api.BlockResult = apiCall { client.api.blockAddress(hearth.android.core.api.BlockRequest(address)) }
+    /** The block list filtered by [q] (blocked-list), to say which of a message's addresses are blocked already. */
+    suspend fun blocked(q: String? = null): List<hearth.android.core.api.BlockedAddress> = apiCall { client.api.blockedList(q) }.items.filter { it.blocked }
+
     /** The rules a reply's From is chosen by and a typed From is checked against. */
     suspend fun fromRules(refresh: Boolean = false): FromRules = FromRules.of(identities.get(refresh), account())
 

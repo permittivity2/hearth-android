@@ -125,8 +125,12 @@ object ReplyFrom {
         return out
     }
 
-    /** The From a reply or forward of [m] starts with: the address it came to when that is the account's, else the default. */
-    fun replyFrom(m: MailMessage, rules: FromRules): String? = rules.matchFor(m) ?: rules.own
+    /**
+     * The From a reply or forward of [m] starts with: the suite's own `reply_from` when it names one (the masked address the
+     * reply identity would answer from), else the address it came to when that is the account's, else the default.
+     */
+    fun replyFrom(m: MailMessage, rules: FromRules): String? =
+        m.replyFrom?.trim()?.takeIf { FromRules.looksLikeAddress(it) } ?: rules.matchFor(m) ?: rules.own
 
     /**
      * The Cc of a reply-all: everyone the message went to and was copied to, but the account's own addresses (the one

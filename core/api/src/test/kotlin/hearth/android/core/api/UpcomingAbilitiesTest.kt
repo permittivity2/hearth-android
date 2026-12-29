@@ -32,7 +32,7 @@ class UpcomingAbilitiesTest {
     @Test fun `a search hit names its message from the fields or the webmail link`() {
         val byUrl = HearthJson.decodeFromString(SearchHit.serializer(), """{"kind": "mail", "title": "Lunch", "folder": "INBOX", "url": "https://webmail.example.com/?_task=mail&_mbox=INBOX&_uid=4120&_action=show"}""")
         assertEquals("INBOX" to 4120L, byUrl.mailTarget())
-        val byFields = SearchHit(kind = "mail", folder = "Archive/2026", uid = 7)
+        val byFields = SearchHit(kind = "mail", folder = "Archive/2026", uid = kotlinx.serialization.json.JsonPrimitive(7))
         assertEquals("Archive/2026" to 7L, byFields.mailTarget())
         val encoded = SearchHit(kind = "mail", url = "https://w/?_task=mail&_mbox=Sent%20Items&_uid=9")
         assertEquals("Sent Items" to 9L, encoded.mailTarget())

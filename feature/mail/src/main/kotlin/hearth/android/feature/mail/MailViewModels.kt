@@ -284,9 +284,14 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
 data class ComposeSeed(
     val to: String = "", val cc: String = "", val subject: String = "", val text: String = "", val inReplyTo: String? = null,
     val from: String? = null, val draftUid: Long? = null, val bcc: String = "",
+    /** The [from] was picked by the person before (an outbox row opened again): it stays chosen. */
+    val fromChosen: Boolean = false,
 ) {
     companion object {
-        /** A reply leaves from the address the message came to when that is the account's ([FromRules]); else the default. */
+        /**
+         * A reply leaves from the suite's `reply_from` (hearthd 0.119.0: the masked address the message came to) when it
+         * says one; else from the address the message came to when that is the account's ([FromRules]); else the default.
+         */
         fun reply(m: MailMessage, all: Boolean = false, rules: FromRules = FromRules.NONE): ComposeSeed {
             val to = m.replyTo?.takeIf { it.isNotBlank() } ?: m.fromAddress ?: MailRepository.addressOf(m.from) ?: ""
             val cc = if (all) ReplyFrom.replyAllCc(m, to, rules) else ""
@@ -302,7 +307,7 @@ data class ComposeSeed(
         /** A message the outbox could not send, opened again to fix (its From, say): attachments are not carried. */
         fun outbox(item: OutboxItem): ComposeSeed = ComposeSeed(
             to = item.to.joinToString(", "), cc = item.cc.joinToString(", "), bcc = item.bcc.joinToString(", "), subject = item.subject, text = item.text,
-            inReplyTo = item.inReplyTo, from = item.from,
+            inReplyTo = item.inReplyTo, from = item.from, fromChosen = item.fromChosen,
         )
     }
 }
@@ -319,6 +324,11 @@ data class ComposeState(
     val driveFiles: List<DriveAttachment> = emptyList(),
     /** The From this message leaves from; null until the account's own address is known (the suite then picks). */
     val from: String? = null,
+    /**
+     * The person picked [from] in the menu (or typed it): sent as `from_chosen: true`, so the suite keeps it even when
+     * its reply identity would answer from another address. False while [from] is only the menu's default.
+     */
+    val fromChosen: Boolean = false,
     val rules: FromRules = FromRules.NONE,
     /** The From menu's rows (the suite's list), and whether it is being asked. */
     val choices: List<FromChoice> = emptyList(),
@@ -342,7 +352,7 @@ data class ComposeState(
  */
 class ComposeViewModel(private val repo: MailRepository, private val onQueued: () -> Unit, seed: ComposeSeed = ComposeSeed()) : ViewModel() {
     private val _state = MutableStateFlow(ComposeState(
-        from = seed.from ?: FromRules.of(repo.identities.current, repo.account()).own, draftUid = seed.draftUid,
+        from = seed.from ?: FromRules.of(repo.identities.current, repo.account()).own, draftUid = seed.draftUid, fromChosen = seed.fromChosen,
         rules = FromRules.of(repo.identities.current, repo.account()),
         choices = FromChoice.of(repo.identities.current, repo.account(), seed.from),
     ))
@@ -366,7 +376,8 @@ class ComposeViewModel(private val repo: MailRepository, private val onQueued: (
         }
     }
 
-    fun chooseFrom(address: String) { _state.update { it.copy(from = address.trim(), error = null) } }
+    /** A From picked (or typed) by the person: it is sent as chosen. */
+    fun chooseFrom(address: String) { _state.update { it.copy(from = address.trim(), fromChosen = true, error = null) } }
 
     /**
      * A typed From: any address at the account's own domain or at a catch-all domain of its, or one the suite lists.
@@ -400,7 +411,7 @@ class ComposeViewModel(private val repo: MailRepository, private val onQueued: (
             _state.update { it.copy(queuing = true, error = null) }
             runCatching {
                 repo.cache.outboxAdd(OutboxItem(to = recipients, cc = MailRepository.splitAddresses(cc), bcc = MailRepository.splitAddresses(bcc), subject = subject, text = text, inReplyTo = inReplyTo,
-                    from = s.from, attachments = s.attachments, driveIds = s.driveFiles.map { it.id }))
+                    from = s.from, fromChosen = s.fromChosen, attachments = s.attachments, driveIds = s.driveFiles.map { it.id }))
             }
                 .onSuccess { id ->
                     onQueued()
@@ -420,7 +431,7 @@ class ComposeViewModel(private val repo: MailRepository, private val onQueued: (
             _state.update { it.copy(savingDraft = true, error = null) }
             runCatching {
                 repo.saveDraft(hearth.android.core.api.DraftSaveRequest(uid = s.draftUid, to = MailRepository.splitAddresses(to), cc = MailRepository.splitAddresses(cc), bcc = MailRepository.splitAddresses(bcc),
-                    subject = subject, text = text, from = s.from, inReplyTo = inReplyTo))
+                    subject = subject, text = text, from = s.from, inReplyTo = inReplyTo, fromChosen = if (s.from != null) s.fromChosen else null))
             }
                 .onSuccess { r -> _state.update { it.copy(savingDraft = false, draftUid = r.uid.takeIf { u -> u > 0 } ?: it.draftUid, notice = "Saved to ${r.mailbox ?: "Drafts"}", closeAfterSave = close) } }
                 .onFailure { e -> _state.update { it.copy(savingDraft = false, error = e.userMessage()) } }

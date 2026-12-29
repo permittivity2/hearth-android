@@ -97,6 +97,8 @@ data class MailMessage(
     /** Read when a suite's mail-read carries them (none does yet): the envelope's recipient, for the reply's From. */
     @SerialName("delivered_to") val deliveredTo: String? = null,
     @SerialName("original_to") val originalTo: String? = null,
+    /** hearthd 0.119.0: the masked address a reply goes out from by default (null: the own address). The From menu starts there. */
+    @SerialName("reply_from") val replyFrom: String? = null,
 )
 
 @Serializable
@@ -108,6 +110,8 @@ data class SendMailRequest(
     val text: String = "",
     val from: String? = null,
     @SerialName("in_reply_to") val inReplyTo: String? = null,
+    /** hearthd 0.119.0: true keeps [from] as picked (the reply identity leaves it alone); false: only a default. Null: not said. */
+    @SerialName("from_chosen") val fromChosen: Boolean? = null,
 )
 
 @Serializable
@@ -312,16 +316,32 @@ data class SearchHit(
     val url: String? = null,
     /** Mail hits: the folder, and the UID when the suite spells it (else it is read off the webmail link). */
     val folder: String? = null,
-    val uid: Long? = null,
+    /** A mail hit's UID (a number); a contact's or an event's uid (text) since hearthd 0.120.0: read through [mailUid] / [uidText]. */
+    val uid: kotlinx.serialization.json.JsonElement? = null,
     val size: Long? = null,
     /** The item's id when the suite spells it (a note's `note_id`, a file's `id`); older suites carry it only in [url]. */
-    val id: Long? = null,
+    val id: kotlinx.serialization.json.JsonElement? = null,
     @SerialName("note_id") val noteId: Long? = null,
+    /** hearthd 0.120.0: a contact's `uid` (= its id) and `book_id`; an event's `calendar_id` and `file`; an Ask citation's `source` and number. */
+    @SerialName("book_id") val bookId: String? = null,
+    @SerialName("calendar_id") val calendarId: String? = null,
+    val file: String? = null,
+    val source: String? = null,
+    val n: Int? = null,
 ) {
+    /** A mail hit's UID. */
+    val mailUid: Long? get() = (uid as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+    /** A contact's or an event's uid. */
+    val uidText: String? get() = (uid as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }
+    /** The numeric id (a note's, a file's), whether the suite wrote it as a number or a string. */
+    val numericId: Long? get() = (id as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+    /** The id as text: a contact's uid, an event's uid. */
+    val textId: String? get() = (id as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }
+
     /** The message a mail hit names: (folder, uid), from the fields or the `_mbox`/`_uid` of its webmail link. */
     fun mailTarget(): Pair<String, Long>? {
         val box = folder ?: url?.let { Regex("[?&]_mbox=([^&]+)").find(it)?.groupValues?.get(1) }?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
-        val id = uid ?: url?.let { Regex("[?&]_uid=(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+        val id = mailUid ?: url?.let { Regex("[?&]_uid=(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
         return if (box != null && id != null) box to id else null
     }
 }
@@ -341,8 +361,32 @@ data class SearchAnswer(
     val q: String = "",
     val sources: List<String> = emptyList(),
     val results: Map<String, SearchSource> = emptyMap(),
+    /** Ask's answer (`ai=1`, hearthd 0.120.0): beside the results it relied on. */
+    val answer: SearchAsk? = null,
 ) {
     val mail: SearchSource? get() = results["mail"]
+}
+
+/** `answer` of an Ask: `state` answered | off_topic | capped | busy | error; [cited] the hits the answer rests on, each with its `source`. */
+@Serializable
+data class SearchAsk(
+    val state: String? = null,
+    val answer: String? = null,
+    val error: String? = null,
+    val cited: List<SearchHit> = emptyList(),
+    val queries: List<String> = emptyList(),
+    val sources: List<String> = emptyList(),
+) {
+    /** What to say when there is no answer, in words. */
+    val stateWords: String? get() = when (state) {
+        "answered" -> null
+        "off_topic" -> "The AI found nothing in your things to answer that with."
+        "capped" -> "That is all the questions for today; the AI answers again tomorrow."
+        "busy" -> "The AI is busy; ask again in a moment."
+        "error" -> error ?: "The AI did not answer."
+        null -> null
+        else -> error ?: "No answer ($state)."
+    }
 }
 
 /** The mail hits of a `search`, each naming the message it found. */
