@@ -7,7 +7,7 @@ press selects several for read/unread/archive/delete, a swipe right archives aft
 carries a dot, and every such change shows at once while the suite confirms it), your drive (browse, download,
 upload -- big files in parts where the suite takes them -- share links through Android's share sheet, files sent
 to it from other apps, images and PDFs opened in the app) and your notes (search, read, edit, write, share as
-text; text sent from other apps becomes a note), the suite's one search as its own tab, each list kept on the phone
+text; text sent from other apps becomes a note), your contacts and your calendar (0.7.0, below), the suite's one search as its own tab, each list kept on the phone
 so it opens at once; a check for new mail in the background with one notification per message; a biometric lock;
 a Dark / Light / as-the-phone theme; and a place kept for chat the day a suite grows it. Native Kotlin, Jetpack
 Compose, Material 3, in the suite's skin. AGPL-3.0, like hearthd.
@@ -63,6 +63,18 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   "Go on writing", its From kept). A suite before 0.117.0 still gets the own address and the own domain.
   The invite box reads 0.117.0's numbers: "Invites: unlimited" for an unlimited account (never 999), "Next invite in
   N days" when the rolling window is used up.
+- **Contacts and calendar** (0.7.0, the suite's `contacts-*` and `calendar-*` abilities, hearthd 0.97.0 on): two tabs
+  that open from the phone's copy (a Room file per account and per area, `pim-contacts-<bd>.db` and
+  `pim-calendar-<bd>.db`) and refresh. Contacts: search as you type (names, emails, labels, the digits of a phone),
+  Favorites first, an A-Z bar, label chips; a card with call, text, mail (the app's compose screen) and map; new, edit,
+  delete to the trash, the trash with Restore, a .vcf or Google CSV imported from the phone. Calendar: month (with the
+  chosen day's events under it, beside it on a tablet), week and day (a time grid), agenda; Today; calendars shown or not
+  on this phone; new, edit and delete, a repeating event's "This event only" or "All events in the series"; timed
+  events in the phone's zone with the suite's under them when it differs. Every change shows at once and waits in the
+  account's queue until the suite takes it (`PimSyncWorker`, with the network); a refusal keeps the suite's sentence with
+  Retry (Keep mine for "changed elsewhere") and Discard. The suite's search opens calendar and contacts hits in the app.
+  A phone shows five tabs and More (Search, Chat, Settings) once the suite offers more than six; a tablet a rail with all.
+  Not built: reminders (the API carries no alarms).
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).
@@ -116,6 +128,8 @@ core/ui         the skin as a Material 3 theme, common components, formatters, t
 feature/mail    folders, pages of headers (cached), a message with attachments, compose/reply/forward into the outbox, move, flag, trash, search, the poller
 feature/drive   folders by id with crumbs (cached), download, upload (chunked over 64 MB), new folder, rename, trash, share link, the folder and file pickers
 feature/notes   list with search, read (Markdown), edit with the revision, new
+feature/contacts  the address book: its own Room copy and queue, list/search/A-Z, card, form, trash, import
+feature/calendar  month/week/day/agenda over its own Room copy and queue, event, form, this-or-all for a series
 feature/chat    the stub behind the index's chat family
 tools/          abilities_to_kotlin.py
 docs/           architecture, the connect link, forking, offline and background
