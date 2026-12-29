@@ -3,6 +3,7 @@ package hearth.android.feature.contacts
 import hearth.android.core.api.FixedToken
 import hearth.android.core.api.HearthClient
 import hearth.android.core.api.Suite
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -141,5 +142,17 @@ class ContactsRepositoryTest {
         assertEquals("/api/v1/contacts/t1/restore", server.takeRequest().path)
         assertEquals("/api/v1/contacts/labels", server.takeRequest().path)
         val i = server.takeRequest(); assertEquals("/api/v1/contacts/import", i.path); assertTrue(i.body.readUtf8().contains("\"name\":\"a.vcf\""))
+    }
+
+    @Test fun `a send cut off by a closed screen stays waiting, never refused`() = runTest {
+        val store = InMemoryContactsStore()
+        val r = repo(store)
+        r.create(ContactForm(given = "Slow", family = "Card").toWrite())
+        server.enqueue(json(201, ann).setHeadersDelay(3, java.util.concurrent.TimeUnit.SECONDS))
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { r.sync() }
+        server.takeRequest()
+        job.cancel(); job.join()
+        val op = store.ops().single()
+        assertFalse(op.failed)
     }
 }

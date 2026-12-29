@@ -216,6 +216,8 @@ class ContactsRepository(
                 store.removeOp(op.id)
                 run = run.copy(sent = run.sent + 1)
             } catch (e: Throwable) {
+                // a screen closed while its save was on the way (0.8.0): the change stays waiting for the next run, never refused
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 if (isTransient(e)) {
                     store.updateOp(op.copy(attempts = op.attempts + 1, error = e.userMessage()))
                     return@withLock run.copy(waiting = run.waiting + store.ops().count { !it.failed })
