@@ -4,6 +4,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.testTag
+import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,33 +102,53 @@ fun iconFor(item: DriveItem): ImageVector = when {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriString: String, mime: String?) -> Unit, onQuickView: ((DriveItem) -> Unit)? = null, modifier: Modifier = Modifier, startAt: Crumb? = null,
-                invites: hearth.android.core.ui.InviteBoxModel? = null) {
+                invites: hearth.android.core.ui.InviteBoxModel? = null,
+                /** A folder to show at once (0.10.0: "Open in Drive", a search hit), handed back with [onOpenFolderTaken]. */
+                openFolder: Crumb? = null, onOpenFolderTaken: () -> Unit = {},
+                /** The bottom tab this screen is the root of: a re-tap goes to the top folder and the top of the list. */
+                tabKey: String? = null) {
     val vm: DriveViewModel = viewModel(key = "drive/${startAt?.id ?: "top"}", factory = viewModelFactory { initializer { DriveViewModel(repo, downloader, startAt) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var fabMenu by remember { mutableStateOf(false) }
     var newFolder by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<DriveItem?>(null) }
     var trashing by remember { mutableStateOf<DriveItem?>(null) }
+    var trashingSelected by remember { mutableStateOf(false) }
+    /** Move to / Copy to: the ids and whether it is a copy. */
+    var picking by remember { mutableStateOf<Pair<List<Long>, Boolean>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.upload(context.contentResolver, uris) }
 
-    LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
+    LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it, duration = androidx.compose.material3.SnackbarDuration.Long); vm.clearNotice() } }
     LaunchedEffect(Unit) { vm.resumed() }
-    BackHandler(enabled = state.crumbs.size > 1) { vm.up() }
+    LaunchedEffect(openFolder) { if (openFolder != null) { vm.openAt(openFolder); onOpenFolderTaken(); listState.scrollToItem(0) } }
+    if (tabKey != null) hearth.android.core.ui.OnTabReselect(tabKey) { vm.clearSelection(); vm.jumpTo(0); listState.animateScrollToItem(0) }
+    BackHandler(enabled = state.selecting) { vm.clearSelection() }
+    BackHandler(enabled = !state.selecting && state.crumbs.size > 1) { vm.up() }
 
     Scaffold(
         modifier = modifier,
         topBar = {
-            TopAppBar(
+            if (state.selecting) TopAppBar(
+                title = { Text("${state.selected.size} selected", modifier = Modifier.testTag("drive-selected")) },
+                navigationIcon = { IconButton(onClick = { vm.clearSelection() }) { Icon(Icons.Default.Close, "Stop selecting") } },
+                actions = {
+                    if (vm.canMove) IconButton(onClick = { picking = state.selected.toList() to false }, modifier = Modifier.testTag("sel-move")) { Icon(Icons.Default.DriveFileMove, "Move to...") }
+                    if (vm.canCopy) IconButton(onClick = { picking = state.selected.toList() to true }, modifier = Modifier.testTag("sel-copy")) { Icon(Icons.Default.ContentCopy, "Copy to...") }
+                    IconButton(onClick = { trashingSelected = true }) { Icon(Icons.Default.Delete, "Move to trash") }
+                    IconButton(onClick = { vm.selectAll() }) { Icon(Icons.Default.SelectAll, "Select all") }
+                },
+            ) else TopAppBar(
                 title = { Text(state.folderName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { if (state.crumbs.size > 1) IconButton(onClick = { vm.up() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Up") } },
                 actions = { invites?.let { hearth.android.core.ui.InviteAction(it) }; IconButton(onClick = { vm.refresh() }) { Icon(Icons.Default.Refresh, "Refresh") } },
             )
         },
         floatingActionButton = {
-            Box {
+            if (!state.selecting) Box {
                 FloatingActionButton(onClick = { fabMenu = true }) { Icon(Icons.Default.Add, "Add") }
                 DropdownMenu(expanded = fabMenu, onDismissRequest = { fabMenu = false }) {
                     DropdownMenuItem(text = { Text("Upload files") }, leadingIcon = { Icon(Icons.Default.UploadFile, null) }, onClick = { fabMenu = false; picker.launch(arrayOf("*/*")) })
@@ -137,17 +166,24 @@ fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriS
                     LinearProgressIndicator(progress = { u.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
                 }
             }
+            state.transfer?.let { t ->
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("drive-transfer")) {
+                    Text(t, style = MaterialTheme.typography.labelSmall)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                }
+            }
             CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing, failed = state.error?.takeIf { state.items.isNotEmpty() })
             state.error?.takeIf { state.items.isEmpty() }?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
             when {
                 state.loading && state.items.isEmpty() -> LoadingBox(label = "Listing ${state.folderName}")
                 state.items.isEmpty() && state.error == null -> EmptyState("This folder is empty", detail = "Upload a file or make a folder with the + button.", icon = Icons.Default.Folder)
                 state.items.isEmpty() -> EmptyState("Nothing here yet", detail = "Nothing of ${state.folderName} is on this phone and the suite did not answer.", icon = Icons.Default.Folder)
-                else -> LazyColumn(Modifier.fillMaxSize()) {
+                else -> LazyColumn(Modifier.fillMaxSize().testTag("drive-list"), state = listState) {
                     items(state.items, key = { it.id }) { item ->
                         DriveRow(item, busy = item.id in state.busy,
                             onClick = {
                                 when {
+                                    state.selecting -> vm.toggleSelect(item.id)
                                     item.isDir -> vm.open(item)
                                     onQuickView != null && quickViewKind(item.name, item.kind, DriveRepository.mimeOf(item)) != null -> onQuickView(item)
                                     else -> vm.download(item) { f -> onOpenFile(f.uri, f.mimeType) }
@@ -157,7 +193,11 @@ fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriS
                             onShare = { vm.shareLink(item, "Link made: good for 7 days.") { url -> hearth.android.core.ui.shareText(context, url, subject = item.name, title = "Share a link to ${item.name}") } },
                             onCopyLink = { vm.shareLink(item, "Link copied: good for 7 days.") { url -> clipboard.setText(AnnotatedString(url)) } },
                             onRename = { renaming = item },
-                            onTrash = { trashing = item })
+                            onTrash = { trashing = item },
+                            selecting = state.selecting, selected = item.id in state.selected,
+                            onLongClick = { vm.toggleSelect(item.id) },
+                            onMove = if (vm.canMove) ({ picking = listOf(item.id) to false }) else null,
+                            onCopy = if (vm.canCopy) ({ picking = listOf(item.id) to true }) else null)
                     }
                     if (state.truncated) item { Text("The listing was cut at 20,000 entries.", modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.labelSmall) }
                 }
@@ -168,6 +208,22 @@ fun DriveScreen(repo: DriveRepository, downloader: Downloader, onOpenFile: (uriS
     if (newFolder) TextPromptDialog("New folder", "Name", confirmLabel = "Create", onConfirm = { newFolder = false; vm.mkdir(it) }, onDismiss = { newFolder = false })
     renaming?.let { item -> TextPromptDialog("Rename", "New name", initial = item.name, confirmLabel = "Rename", onConfirm = { renaming = null; vm.rename(item, it) }, onDismiss = { renaming = null }) }
     trashing?.let { item -> ConfirmDialog("Move to the trash?", "${item.name} goes to the drive's trash, where it can be restored from the drive page.", "Trash", onConfirm = { trashing = null; vm.trash(item) }, onDismiss = { trashing = null }, destructive = true) }
+    if (trashingSelected) ConfirmDialog("Move ${state.selected.size} to the trash?", "They go to the drive's trash, where they can be restored from the drive page.", "Trash", onConfirm = { trashingSelected = false; vm.trashSelected() }, onDismiss = { trashingSelected = false }, destructive = true)
+    picking?.let { (ids, copy) ->
+        val names = state.items.filter { it.id in ids }
+        val what = if (ids.size == 1) names.firstOrNull()?.name ?: "1 item" else "${ids.size} items"
+        DriveDestinationDialog(remember(repo) { repo.asFolderSource() }, title = (if (copy) "Copy " else "Move ") + what + " to", confirmLabel = if (copy) "Copy here" else "Move here",
+            start = state.crumbs, excluded = names.filter { it.isDir }.map { it.id }.toSet(),
+            onPick = { to -> picking = null; vm.transfer(copy, ids, to.id, to.name) }, onDismiss = { picking = null })
+    }
+    state.clash?.let { c ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { vm.cancelClash() },
+            title = { Text("A name is taken") },
+            text = { Text(c.sentence + " Keep both gives the moved one the next free name, like \"name (2)\".") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { vm.keepBoth() }, modifier = Modifier.testTag("clash-keep-both")) { Text("Keep both") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { vm.cancelClash() }, modifier = Modifier.testTag("clash-cancel")) { Text("Cancel") } },
+            modifier = Modifier.testTag("clash-dialog"))
+    }
 }
 
 @Composable
@@ -185,11 +241,16 @@ fun Crumbs(crumbs: List<Crumb>, onJump: (Int) -> Unit) {
 }
 
 @Composable
-fun DriveRow(item: DriveItem, busy: Boolean, onClick: () -> Unit, onDownload: () -> Unit, onShare: () -> Unit, onRename: () -> Unit, onTrash: () -> Unit, onCopyLink: (() -> Unit)? = null) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+fun DriveRow(item: DriveItem, busy: Boolean, onClick: () -> Unit, onDownload: () -> Unit, onShare: () -> Unit, onRename: () -> Unit, onTrash: () -> Unit, onCopyLink: (() -> Unit)? = null,
+             selecting: Boolean = false, selected: Boolean = false, onLongClick: (() -> Unit)? = null, onMove: (() -> Unit)? = null, onCopy: (() -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onClick)) {
+    val bg = if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent
+    Column(Modifier.fillMaxWidth().background(bg).combinedClickable(enabled = !busy, onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select").testTag("drive-row-${item.name}")) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(iconFor(item), contentDescription = null, tint = if (item.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(26.dp))
+            if (selecting) Icon(if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked, contentDescription = if (selected) "Selected" else "Not selected",
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(26.dp))
+            else Icon(iconFor(item), contentDescription = null, tint = if (item.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(26.dp))
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -197,13 +258,15 @@ fun DriveRow(item: DriveItem, busy: Boolean, onClick: () -> Unit, onDownload: ()
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (busy) CircularProgressIndicator(Modifier.size(20.dp).padding(end = 12.dp), strokeWidth = 2.dp)
-            else Box {
+            else if (!selecting) Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (!item.isDir) DropdownMenuItem(text = { Text("Download") }, leadingIcon = { Icon(Icons.Default.Download, null) }, onClick = { menu = false; onDownload() })
                     DropdownMenuItem(text = { Text("Share link") }, leadingIcon = { Icon(Icons.Default.Share, null) }, onClick = { menu = false; onShare() })
                     if (onCopyLink != null) DropdownMenuItem(text = { Text("Copy share link") }, leadingIcon = { Icon(Icons.Default.Link, null) }, onClick = { menu = false; onCopyLink() })
                     DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) }, onClick = { menu = false; onRename() })
+                    if (onMove != null) DropdownMenuItem(text = { Text("Move to...") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, onClick = { menu = false; onMove() }, modifier = Modifier.testTag("row-move"))
+                    if (onCopy != null) DropdownMenuItem(text = { Text("Copy to...") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { menu = false; onCopy() }, modifier = Modifier.testTag("row-copy"))
                     DropdownMenuItem(text = { Text("Move to trash") }, leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onTrash() })
                 }
             }

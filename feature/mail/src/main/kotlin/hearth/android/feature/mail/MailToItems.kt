@@ -49,12 +49,19 @@ object MailToNote {
 object MailToEvent {
     fun normSubject(s: String?): String = MailLink.eventTitle(s).lowercase().replace(Regex("\\s+"), " ").trim()
 
-    /** The suggestion for this message: same subject (Re:/Fwd: aside) and, when both say one, the same sender address. */
-    fun match(h: MailHeader, items: List<CalendarSuggestion>): CalendarSuggestion? {
+    /**
+     * The suggestion for this message: the one naming it (hearthd 0.122.0: its mailbox and uid, else its Message-ID),
+     * else -- an older suite -- the same subject (Re:/Fwd: aside) and, when both say one, the same sender address.
+     */
+    fun match(h: MailHeader, items: List<CalendarSuggestion>, messageId: String? = null, mailbox: String = "INBOX"): CalendarSuggestion? {
+        items.firstOrNull { s -> s.uid != null && s.uid == h.uid && s.mailbox.equals(mailbox, ignoreCase = true) }?.let { return it }
+        val mid = messageId?.trim('<', '>', ' ')?.lowercase()
+        if (mid != null) items.firstOrNull { s -> s.messageId?.trim('<', '>', ' ')?.lowercase() == mid }?.let { return it }
+        // an item that names another message is never this one's
         val subj = normSubject(h.subject)
         val from = MailRepository.addressOf(h.from)?.lowercase()
         return items.firstOrNull { s ->
-            normSubject(s.subject) == subj && subj.isNotEmpty() &&
+            s.uid == null && normSubject(s.subject) == subj && subj.isNotEmpty() &&
                 (from == null || s.sender.isNullOrBlank() || MailRepository.addressOf(s.sender)?.lowercase() == from)
         }
     }

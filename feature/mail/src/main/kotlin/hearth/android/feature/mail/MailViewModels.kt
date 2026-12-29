@@ -47,10 +47,12 @@ data class MailListState(
     /** Moves and deletions said at once and not yet confirmed by the suite (MailLive). */
     val pending: Map<Long, PendingRemoval> = emptyMap(),
     /**
-     * The All | Unread filter (0.9.0), kept per folder and account. The suite's mail-list has no unread filter
-     * (hearthd 0.120.1: `q` searches words), so it filters what the phone has: the loaded pages and its copy.
+     * The All | Unread filter (0.9.0), kept per folder and account. Since hearthd 0.122.0 the suite lists the unread
+     * ones itself (`unseen=1`, [serverUnread]); before, the phone filters what it has: the loaded pages and its copy.
      */
     val unreadOnly: Boolean = false,
+    /** The rows are the suite's unread list (mail-list unseen=1), paged as usual. */
+    val serverUnread: Boolean = false,
     /** Rows read while the Unread filter is on (opened from it): they stay until the filter or the folder changes. */
     val keptRead: Set<Long> = emptySet(),
     /** The row whose long-press menu is open (0.9.0), and the suite's calendar proposal for it once asked. */
@@ -64,7 +66,7 @@ data class MailListState(
     /** The rows the list shows: every row, or under Unread the unread ones (and those just read from here). */
     val shown: List<MailHeader> get() = if (unreadOnly && hits == null) items.filter { !it.flags.seen || it.uid in keptRead } else items
     /** Under Unread, older pages are asked for by themselves until this many rows are on the phone; then a button. */
-    val autoLoadsMore: Boolean get() = !unreadOnly || items.size < UNREAD_AUTOLOAD_ROWS
+    val autoLoadsMore: Boolean get() = !unreadOnly || serverUnread || items.size < UNREAD_AUTOLOAD_ROWS
 
     val selecting: Boolean get() = selected.isNotEmpty()
     val canLoadMore: Boolean get() = next != null && !loadingMore && !loading && hits == null
@@ -116,10 +118,12 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
             if (s0.searching && repo.hasSearch) { runSearch(s0.query); return@launch }
             _state.update { it.copy(loading = it.items.isEmpty(), refreshing = it.items.isNotEmpty(), error = null, hits = null) }
             val boxes = runCatching { repo.mailboxes() }
-            val page = runCatching { repo.page(_state.value.mailbox, q = _state.value.query) }
+            val unseen = _state.value.unreadOnly && _state.value.query.isBlank() && repo.hasServerUnread
+            val page = runCatching { repo.page(_state.value.mailbox, q = _state.value.query, unseen = unseen) }
             _state.update {
                 val ok = page.isSuccess
                 it.copy(
+                    serverUnread = if (ok) unseen else it.serverUnread,
                     loading = false, refreshing = false,
                     mailboxes = boxes.getOrDefault(it.mailboxes),
                     items = page.getOrNull()?.items?.let { p -> it.withoutPending(p) } ?: it.items,
@@ -161,7 +165,7 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         if (s.loadingMore || s.hits != null) return
         viewModelScope.launch {
             _state.update { it.copy(loadingMore = true) }
-            runCatching { repo.page(s.mailbox, before = before, q = s.query) }
+            runCatching { repo.page(s.mailbox, before = before, q = s.query, unseen = s.serverUnread) }
                 .onSuccess { page -> _state.update { it.copy(loadingMore = false, items = it.items + it.withoutPending(page.items).filter { p -> it.items.none { h -> h.uid == p.uid } }, next = page.next) } }
                 .onFailure { e -> _state.update { it.copy(loadingMore = false, error = e.userMessage()) } }
         }
@@ -180,6 +184,8 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         if (s.unreadOnly == on) return
         runCatching { repo.prefs.setUnreadOnly(s.mailbox, on) }
         _state.update { it.copy(unreadOnly = on, keptRead = emptySet()) }
+        // the suite lists the unread ones itself (hearthd 0.122.0): ask it; until it answers the phone's rows are filtered
+        if (repo.hasServerUnread && s.query.isBlank()) { _state.update { it.copy(next = null) }; refresh() }
     }
 
     /** A row opened from the Unread view stays there, read, until the filter or the folder changes. */
@@ -251,7 +257,7 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         if (_state.value.selecting) { select(h.uid); return }
         _state.update { it.toggleSelected(h.uid).copy(menuFor = h.uid, menuSuggestion = null) }
         if (actions.openEvent != null) viewModelScope.launch {
-            val found = MailToEvent.match(h, suggestionsNow())
+            val found = MailToEvent.match(h, suggestionsNow(), mailbox = _state.value.mailbox)
             _state.update { if (it.menuFor == h.uid) it.copy(menuSuggestion = found) else it }
         }
     }
@@ -286,7 +292,7 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         viewModelScope.launch {
             val m = runCatching { repo.read(mailbox, uid) }
             val h = headerOf(uid)
-            val sugg = known ?: h?.let { MailToEvent.match(it, suggestionsNow()) }
+            val sugg = known ?: h?.let { MailToEvent.match(it, suggestionsNow(), m.getOrNull()?.messageId, mailbox) }
             _state.update { it.copy(working = false) }
             when {
                 sugg != null -> open(MailToEvent.fromSuggestion(sugg, m.getOrNull()))
@@ -318,6 +324,9 @@ data class MessageState(
     val toDrive: Map<Int, Float> = emptyMap(),
     /** The last save to the drive: what went where; the snackbar offers Open in Drive. */
     val savedToDrive: DriveSaveResult? = null,
+    /** 0.10.0: the last Download into the phone's Downloads (the snackbar offers Open); the attachments being opened. */
+    val downloaded: SavedFile? = null,
+    val opening: Set<Int> = emptySet(),
 ) {
     /** A draft: the screen offers to go on writing it. */
     val isDraft: Boolean get() = message?.flags?.draft == true ||
@@ -327,6 +336,12 @@ data class MessageState(
 
 /** Save to Drive's answer for the screen: the sentence, and the folder to open. */
 data class DriveSaveResult(val sentence: String, val folderId: Long?, val folder: String, val fileId: Long? = null)
+
+/** Where an opened attachment lies in the app's cache: a folder per message and part, the file under its own name (what the opening app shows). */
+object AttachmentFiles {
+    fun safe(s: String): String = s.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().ifEmpty { "attachment" }.take(160)
+    fun cacheName(mailbox: String, uid: Long, a: MailAttachment): String = "${safe(mailbox)}-$uid-${a.index}/${safe(a.name ?: "attachment-${a.index}")}"
+}
 
 /** Save to Drive (0.9.0): the app's bridge to the drive, which this module does not know. */
 interface DriveSaver {
@@ -394,12 +409,36 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
         _state.update { it.copy(gone = true) }
     }
 
-    fun save(attachment: MailAttachment, onSaved: (SavedFile) -> Unit) {
+    /** Download (0.10.0): into the phone's Downloads (a taken name numbered), said by a snackbar that offers Open; nothing opens by itself. */
+    fun save(attachment: MailAttachment, onSaved: (SavedFile) -> Unit = {}) {
         viewModelScope.launch {
             _state.update { it.copy(saving = it.saving + attachment.index) }
             runCatching { repo.saveAttachment(mailbox, uid, attachment, downloader) }
-                .onSuccess { f -> _state.update { it.copy(saving = it.saving - attachment.index, notice = "Saved ${f.displayName} to Downloads/Hearth") }; onSaved(f) }
+                .onSuccess { f -> _state.update { it.copy(saving = it.saving - attachment.index, downloaded = f) }; onSaved(f) }
                 .onFailure { e -> _state.update { it.copy(saving = it.saving - attachment.index, error = e.userMessage()) } }
+        }
+    }
+
+    fun downloadedShown() { _state.update { it.copy(downloaded = null) } }
+
+    /** Open (0.10.0): the attachment into the app's cache (not Downloads) and handed to [onReady], which asks which app opens it. */
+    fun open(attachment: MailAttachment, cacheDir: java.io.File, onReady: (java.io.File) -> Unit) {
+        if (attachment.index in _state.value.opening) return
+        viewModelScope.launch {
+            _state.update { it.copy(opening = it.opening + attachment.index) }
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val dir = java.io.File(cacheDir, "open").apply { mkdirs() }
+                    val f = java.io.File(dir, AttachmentFiles.cacheName(mailbox, uid, attachment)).also { it.parentFile?.mkdirs() }
+                    if (!f.exists() || f.length() == 0L) {
+                        val tmp = java.io.File(dir, f.name + ".part")
+                        tmp.outputStream().use { out -> repo.attachmentBytes(mailbox, uid, attachment.index, out) }
+                        if (!tmp.renameTo(f)) throw java.io.IOException("could not keep ${f.name}")
+                    }
+                    f
+                }
+            }.onSuccess { f -> _state.update { it.copy(opening = it.opening - attachment.index) }; onReady(f) }
+                .onFailure { e -> _state.update { it.copy(opening = it.opening - attachment.index, error = e.userMessage()) } }
         }
     }
 

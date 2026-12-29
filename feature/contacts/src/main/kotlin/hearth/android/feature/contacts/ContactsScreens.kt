@@ -216,6 +216,7 @@ private fun ContactList(repo: ContactsRepository, shown: List<Contact>, showFavo
     val bar = remember(sections) { ContactFilter.bar(sections.letters.containsKey('★')) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    hearth.android.core.ui.OnTabReselect("contacts") { listState.animateScrollToItem(0) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(end = 24.dp).testTag("contacts-list")) {
             items(sections.rows, key = { r -> when (r) { is ContactFilter.Row.Header -> "h:${r.title}"; is ContactFilter.Row.Card -> "c:${r.section}:${r.contact.uid}" } }) { r ->

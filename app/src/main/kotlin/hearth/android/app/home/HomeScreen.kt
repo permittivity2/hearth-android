@@ -226,7 +226,16 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination
     fun isOn(tab: Tab) = current?.hierarchy?.any { it.route?.substringBefore('/')?.substringBefore('?') == tab.key } == true
-    fun go(tab: Tab) = nav.navigate(tab.route) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
+    // 0.10.0: a tab tap lands at the tab's root, a re-tap scrolls it to the top (TabNav)
+    val reselect = remember { hearth.android.core.ui.TabReselect() }
+    fun go(tab: Tab) { if (TabNav.go(nav, tab.route, tabs.firstOrNull { isOn(it) }?.route)) reselect.bump(tab.key) }
+    // "Open in Drive" (after Save to Drive) and a folder hit of the search: the Drive tab itself, at that folder
+    var driveOpen by remember { mutableStateOf<hearth.android.feature.drive.Crumb?>(null) }
+    fun openDriveFolder(id: Long?, name: String) {
+        val drive = all["drive"] ?: return
+        driveOpen = hearth.android.feature.drive.Crumb(id, if (id == null) "Drive" else name)
+        TabNav.go(nav, drive.route, tabs.firstOrNull { isOn(it) }?.route)
+    }
     // a phone shows five tabs and More (the rest) once the suite offers more than six; a tablet shows them all in a rail
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     val (primary, more) = if (wide || tabs.size <= 6) tabs to emptyList() else tabs.take(5) to tabs.drop(5)
@@ -262,6 +271,7 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
             }
         },
     ) { padding ->
+        androidx.compose.runtime.CompositionLocalProvider(hearth.android.core.ui.LocalTabReselect provides reselect) {
         androidx.compose.foundation.layout.Row(Modifier.padding(padding).consumeWindowInsets(padding)) {
         if (wide) androidx.compose.material3.NavigationRail {
             tabs.forEach { tab ->
@@ -280,11 +290,11 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                 onManageBlocked = if (index.hasBlocks) ({ nav.navigate(SettingsRoutes.BLOCKED) }) else null,
                 // 0.9.0: Save to Drive, and the long press's Add to Notes / calendar entry
                 driveSaver = if (index.hasDrive && index.has(hearth.android.core.api.Abilities.Ids.DRIVE_MKDIR)) acct.driveSaver else null,
-                onOpenDriveFolder = { id, name -> if (id == null) nav.navigate("drive") else nav.navigate("drive/folder/$id?name=${Uri.encode(name)}") },
+                onOpenDriveFolder = { id, name -> openDriveFolder(id, name) },
                 actions = hearth.android.feature.mail.MessageActions(
                     createNote = if (index.hasNotes && index.has(hearth.android.core.api.Abilities.Ids.NOTES_CREATE)) ({ t, b -> acct.notes.create(t, b).noteId }) else null,
                     openNote = { id, edit -> nav.navigate(if (edit) NotesRoutes.edit(id) else NotesRoutes.note(id)) },
-                    openEvent = if (index.hasCalendar) ({ p -> nav.navigate(CalendarRoutes.newEvent(p.title, p.notes, p.date, p.time, p.allDay, p.location)) }) else null,
+                    openEvent = if (index.hasCalendar) ({ p -> nav.navigate(CalendarRoutes.newEvent(p.title, p.notes, p.date, p.time, p.allDay, p.location, p.suggestion)) }) else null,
                 ))
             composable("$SUITE_PAGE?url={url}", arguments = listOf(navArgument("url") { type = NavType.StringType; defaultValue = "" })) { entry ->
                 val url = entry.arguments?.getString("url") ?: ""
@@ -292,7 +302,8 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                     onExternal = { u -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u))) } }, onClose = { nav.popBackStack() })
             }
             if (index.hasDrive) {
-                composable("drive") { DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, invites = invites, onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") }) }
+                composable("drive") { DriveScreen(acct.drive, graph.downloader, onOpenFile = openUri, invites = invites, onQuickView = { item -> nav.navigate("drive/view/${item.id}?name=${Uri.encode(item.name)}&kind=${Uri.encode(item.kind ?: "")}") },
+                    openFolder = driveOpen, onOpenFolderTaken = { driveOpen = null }, tabKey = "drive") }
                 composable("drive/view/{id}?name={name}&kind={kind}", arguments = listOf(navArgument("id") { type = NavType.LongType }, navArgument("name") { type = NavType.StringType; defaultValue = "" }, navArgument("kind") { type = NavType.StringType; defaultValue = "" })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0L
                     val name = entry.arguments?.getString("name")?.ifBlank { "file" } ?: "file"
@@ -344,7 +355,7 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                             if (id != null) nav.navigate(NotesRoutes.note(id))
                             else android.widget.Toast.makeText(context, "Could not find the note \"${t.title}\"", android.widget.Toast.LENGTH_SHORT).show()
                         }
-                        is SearchTarget.Folder -> if (index.hasDrive) nav.navigate("drive/folder/${t.id}?name=${Uri.encode(t.name)}")
+                        is SearchTarget.Folder -> if (index.hasDrive) openDriveFolder(t.id, t.name)
                         is SearchTarget.File -> if (index.hasDrive) {
                             val item = DriveItem(id = t.id, name = t.name)
                             if (quickViewKind(t.name, null, DriveRepository.mimeOf(item)) != null) nav.navigate("drive/view/${t.id}?name=${Uri.encode(t.name)}&kind=")
@@ -394,6 +405,7 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                 if (index.hasMail) nav.navigate(MailRoutes.compose(ComposeSeed(to = address)))
                 else runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_SENDTO, Uri.parse("mailto:" + Uri.encode(address)))) }
             })
+        }
         }
         }
     }

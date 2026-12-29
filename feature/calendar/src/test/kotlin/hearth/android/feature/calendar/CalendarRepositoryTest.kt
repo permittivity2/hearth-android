@@ -116,3 +116,12 @@ class CalendarRepositoryTest {
         assertTrue(r.cachedRows(LocalDate.of(2027, 1, 19), LocalDate.of(2027, 1, 21)).isEmpty())
     }
 }
+
+/** 0.10.0: save-suggestion takes the edited fields and nothing else. */
+class SuggestionSaveTest {
+    @Test fun `only the fields save-suggestion reads are sent`() {
+        val w = EventWrite(calendar = "personal", title = "Lunch", start = "2027-01-01T13:00", end = "2027-01-01T14:00", allDay = false, location = "", description = "From mail", repeat = "none", alarms = emptyList())
+        assertEquals("""{"title":"Lunch","start":"2027-01-01T13:00","end":"2027-01-01T14:00","all_day":false,"description":"From mail"}""",
+            hearth.android.core.api.HearthJson.encodeToString(SuggestionSave.serializer(), SuggestionSave.of(w)))
+    }
+}

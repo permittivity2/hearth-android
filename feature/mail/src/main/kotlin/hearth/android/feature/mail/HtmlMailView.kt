@@ -66,7 +66,13 @@ fun mailDarkColours(): HtmlMail.Colours? {
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun HtmlMailView(prepared: HtmlMail.Prepared, loadImages: Boolean, onLink: (String) -> Unit, part: suspend (String) -> Pair<String, ByteArray>?, modifier: Modifier = Modifier) {
+fun HtmlMailView(prepared: HtmlMail.Prepared, loadImages: Boolean, onLink: (String) -> Unit, part: suspend (String) -> Pair<String, ByteArray>?, modifier: Modifier = Modifier,
+                 /** The page could not be shown (the main document failed): the screen falls back to the text. */
+                 onFailed: (String) -> Unit = {},
+                 /** The page finished: its content height in CSS pixels and its title (tests). */
+                 onShown: (Int, String?) -> Unit = { _, _ -> }) {
+    val failed by rememberUpdatedState(onFailed)
+    val done by rememberUpdatedState(onShown)
     val link by rememberUpdatedState(onLink)
     val fetch by rememberUpdatedState(part)
     val images by rememberUpdatedState(loadImages)
@@ -102,14 +108,27 @@ fun HtmlMailView(prepared: HtmlMail.Prepared, loadImages: Boolean, onLink: (Stri
                     }
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                         val url = request.url.toString()
-                        if (url.startsWith(HtmlMail.BASE)) {
-                            val got = runCatching { runBlocking { fetch(url) } }.getOrNull()
-                            return if (got != null) WebResourceResponse(got.first, null, ByteArrayInputStream(got.second))
-                            else WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                        return when (HtmlMail.intercept(url, request.isForMainFrame, images)) {
+                            HtmlMail.Intercept.PASS -> null
+                            HtmlMail.Intercept.CID -> {
+                                val got = runCatching { runBlocking { fetch(url) } }.getOrNull()
+                                if (got != null) WebResourceResponse(got.first, null, ByteArrayInputStream(got.second)) else empty()
+                            }
+                            // nothing leaves the phone for a mail until its images are loaded (tracking, remote style sheets, fonts)
+                            HtmlMail.Intercept.EMPTY -> empty()
                         }
-                        // nothing leaves the phone for a mail until its images are loaded (tracking, remote style sheets, fonts)
-                        if (!images) return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-                        return null
+                    }
+                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                        if (request.isForMainFrame) failed("${error.errorCode} ${error.description}")
+                    }
+                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                        if (request.isForMainFrame) failed("HTTP ${errorResponse.statusCode}")
+                    }
+                    override fun onPageFinished(view: WebView, url: String?) {
+                        // the height comes with the first layout after the load: asked a few times, then said as it is
+                        var tries = 0
+                        fun report() { if (view.contentHeight > 0 || ++tries >= 25) done(view.contentHeight, view.title) else view.postDelayed({ report() }, 200) }
+                        view.postDelayed({ report() }, 100)
                     }
                 }
             }
@@ -123,6 +142,8 @@ fun HtmlMailView(prepared: HtmlMail.Prepared, loadImages: Boolean, onLink: (Stri
         },
     )
 }
+
+private fun empty() = WebResourceResponse("text/plain", "utf-8", 200, "OK", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
 /** The bar over a mail whose remote images are held back: how many, Load images, and Always for this sender. */
 @Composable

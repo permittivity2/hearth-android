@@ -15,6 +15,23 @@ object HtmlMail {
     const val BASE = "https://hearth-mail.invalid/"
     const val CID_PREFIX = BASE + "cid/"
 
+    /** What the WebView does with one request of a mail's page (0.10.0, the fix of 0.9.0's "Webpage not available"). */
+    enum class Intercept { PASS, CID, EMPTY }
+
+    /**
+     * The main document (the mail itself, loaded under [BASE] as a data: URL) is never intercepted -- 0.9.0 answered it
+     * 404 as an unknown part and every HTML mail showed Chromium's error page. A `cid:` part under [CID_PREFIX] is the
+     * app's; an http(s) sub-resource is an empty 200 until the images are loaded (no error status: an error on a
+     * resource is harmless, but never on the page); anything else (data:, about:) passes.
+     */
+    fun intercept(url: String, mainFrame: Boolean, imagesOn: Boolean): Intercept = when {
+        mainFrame -> Intercept.PASS
+        url.startsWith(CID_PREFIX) -> Intercept.CID
+        url.startsWith(BASE) -> Intercept.EMPTY
+        url.startsWith("http:", ignoreCase = true) || url.startsWith("https:", ignoreCase = true) -> if (imagesOn) Intercept.PASS else Intercept.EMPTY
+        else -> Intercept.PASS
+    }
+
     data class Colours(val background: String, val text: String, val link: String, val quote: String)
 
     data class Prepared(

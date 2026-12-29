@@ -157,6 +157,7 @@ private class FakeApi : CalendarApi {
     override suspend fun events(from: String, to: String, calendar: String?) = no()
     override suspend fun event(calendar: String, file: String, recurrenceId: String?) = no()
     override suspend fun add(body: EventWrite) = no()
+    override suspend fun saveSuggestion(token: String, body: SuggestionSave) = no()
     override suspend fun update(calendar: String, file: String, recurrenceId: String?, body: EventWrite) = no()
     override suspend fun delete(calendar: String, file: String, recurrenceId: String?, etag: String?) = no()
     override suspend fun settings() = CalendarSettings()

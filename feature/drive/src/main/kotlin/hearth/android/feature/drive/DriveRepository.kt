@@ -35,6 +35,18 @@ class DriveRepository(private val client: HearthClient, private val index: () ->
     suspend fun mkdir(parentId: Long?, name: String) = apiCall { client.api.driveMkdir(DriveMkdirRequest(id = parentId, dir = if (parentId == null) "" else null, name = name)) }
     suspend fun rename(id: Long, name: String) = apiCall { client.api.driveRename(DriveRenameRequest(id, name)) }
     suspend fun trash(folderId: Long?, id: Long) = apiCall { client.api.driveDelete(id) }.also { runCatching { cache.remove(folderId, id) } }
+    /** Whether the suite moves and copies over the API (drive-move; drive-copy since hearthd 0.123.0). */
+    val canMove: Boolean get() = index().has(hearth.android.core.api.Abilities.Ids.DRIVE_MOVE)
+    val canCopy: Boolean get() = index().has(hearth.android.core.api.Abilities.Ids.DRIVE_COPY)
+
+    /** The items into [toId] (null: the top). [rename]: a name already there takes "name (2)" instead of failing. */
+    suspend fun move(ids: List<Long>, toId: Long?, rename: Boolean = false): hearth.android.core.api.DriveMoveResult =
+        apiCall { client.api.driveMove(hearth.android.core.api.DriveMoveRequest(ids = ids, toId = toId, to = if (toId == null) "/" else null, onConflict = if (rename) "rename" else null)) }
+
+    /** Copies of the items in [toId] (null: the top); the server numbers a name already there. 507/413 refuse it whole. */
+    suspend fun copy(ids: List<Long>, toId: Long?): hearth.android.core.api.DriveMoveResult =
+        apiCall { client.api.driveCopy(hearth.android.core.api.DriveCopyRequest(ids = ids, toId = toId, to = if (toId == null) "/" else null)) }
+
     suspend fun shareLink(id: Long, expiresDays: Int = 7): String = apiCall { client.api.driveShare(DriveShareRequest(id, expiresDays)).url ?: throw IllegalStateException("the share answered no link") }
 
     suspend fun download(item: DriveItem, downloader: Downloader): SavedFile =

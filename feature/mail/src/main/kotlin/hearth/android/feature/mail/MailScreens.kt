@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
@@ -147,6 +148,8 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
     var query by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    // 0.10.0: a tap on the Mail tab while the list is on the screen: back to the newest
+    hearth.android.core.ui.OnTabReselect("mail") { vm.clearSelection(); listState.animateScrollToItem(0) }
     // the one row swiped open on its "Archive?" (another swipe, a tap or five seconds close it)
     var revealed by remember { mutableStateOf<Long?>(null) }
 
@@ -490,6 +493,19 @@ fun MessageScreen(
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
     LaunchedEffect(state.gone) { if (state.gone) onBack() }
+    val ctx = LocalContext.current
+    // Open (0.10.0): the attachment from the app's cache to another app, by the chooser
+    val openAttachment: (hearth.android.core.api.MailAttachment) -> Unit = { a ->
+        vm.open(a, ctx.cacheDir) { f -> runCatching { onOpenFile(androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f).toString(), a.type) } }
+    }
+    // Download (0.10.0): saved into Downloads, said here; Open is the snackbar's action, nothing opens by itself
+    LaunchedEffect(state.downloaded) {
+        state.downloaded?.let { f ->
+            val res = snackbar.showSnackbar("Saved to Downloads: ${f.displayName}", actionLabel = "Open", duration = androidx.compose.material3.SnackbarDuration.Long)
+            vm.downloadedShown()
+            if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) onOpenFile(f.uri, f.mimeType)
+        }
+    }
     LaunchedEffect(state.savedToDrive) {
         state.savedToDrive?.let { r ->
             val res = snackbar.showSnackbar(r.sentence, actionLabel = if (onOpenDriveFolder != null) "Open in Drive" else null, duration = androidx.compose.material3.SnackbarDuration.Long)
@@ -538,7 +554,7 @@ fun MessageScreen(
             when {
                 state.loading && m == null -> LoadingBox(label = "Reading")
                 m == null -> {}
-                else -> MessageBody(m, saving = state.saving, onSave = { att -> vm.save(att) { f -> onOpenFile(f.uri, f.mimeType) } }, onView = onView, onLink = onLink,
+                else -> MessageBody(m, saving = state.saving + state.opening, onSave = { att -> vm.save(att) }, onOpen = openAttachment, onView = onView, onLink = onLink,
                     imagesOn = state.imagesOn, onLoadImages = { vm.loadImages() }, onAlwaysImages = { vm.alwaysImages() },
                     part = { a -> vm.partBytes(a) }, cidPart = { u -> vm.cidPart(u) },
                     toDrive = state.toDrive, onSaveToDrive = if (vm.savesToDrive) ({ list -> vm.saveToDrive(list) }) else null, driveFolder = vm.attachmentFolder)
@@ -558,6 +574,7 @@ fun MessageScreen(
 @Composable
 private fun MessageBody(
     m: MailMessage, saving: Set<Int>, onSave: (hearth.android.core.api.MailAttachment) -> Unit, onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null, onLink: (String) -> Unit = {},
+    onOpen: (hearth.android.core.api.MailAttachment) -> Unit = onSave,
     imagesOn: Boolean = false, onLoadImages: () -> Unit = {}, onAlwaysImages: (() -> Unit)? = null,
     part: suspend (hearth.android.core.api.MailAttachment) -> ByteArray? = { null }, cidPart: suspend (String) -> Pair<String, ByteArray>? = { null },
     toDrive: Map<Int, Float> = emptyMap(), onSaveToDrive: ((List<hearth.android.core.api.MailAttachment>) -> Unit)? = null, driveFolder: String = MailPrefs.DEFAULT_ATTACHMENT_FOLDER,
@@ -565,7 +582,9 @@ private fun MessageBody(
     // multipart/alternative: the HTML when the suite gives it, else the text (hearthd 0.120.1 gives the text only)
     val dark = mailDarkColours()
     val prepared = remember(m.html, imagesOn, dark) { m.html?.takeIf { it.isNotBlank() }?.let { HtmlMail.prepare(it, HtmlMail.Options(loadImages = imagesOn, dark = dark)) } }
-    val inlineShown = remember(prepared, m.attachments) { HtmlMail.shownInline(prepared, m.attachments) }
+    // the WebView could not show the page (0.10.0): the text instead, with why, never Chromium's error page
+    var htmlFailed by remember(m.uid, m.mailbox) { mutableStateOf<String?>(null) }
+    val inlineShown = remember(prepared, m.attachments, htmlFailed) { if (htmlFailed != null) emptySet() else HtmlMail.shownInline(prepared, m.attachments) }
     val listed = m.attachments.filter { it.index !in inlineShown }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(m.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.titleLarge)
@@ -585,7 +604,7 @@ private fun MessageBody(
             listed.forEach { a ->
                 val viewable = onView != null && hearth.android.core.ui.quickViewKind(a.name ?: "", null, a.type) != null
                 Column(Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth().clickable(enabled = a.index !in saving) { if (viewable) onView!!(a) else onSave(a) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = a.index !in saving) { if (viewable) onView!!(a) else onOpen(a) }.padding(vertical = 8.dp).testTag("attachment-${a.index}"), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
@@ -596,8 +615,11 @@ private fun MessageBody(
                             if (a.index in toDrive) CircularProgressIndicator(Modifier.size(20.dp).testTag("drive-progress"), strokeWidth = 2.dp)
                             else IconButton(onClick = { onSaveToDrive(listOf(a)) }, modifier = Modifier.testTag("save-drive-${a.index}")) { Icon(Icons.Default.CloudUpload, "Save to Drive ($driveFolder)", tint = MaterialTheme.colorScheme.primary) }
                         }
-                        if (a.index in saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else IconButton(onClick = { onSave(a) }) { Icon(Icons.Default.Download, "Save", tint = MaterialTheme.colorScheme.primary) }
+                        if (a.index in saving) CircularProgressIndicator(Modifier.size(20.dp).testTag("attachment-busy"), strokeWidth = 2.dp)
+                        else {
+                            IconButton(onClick = { onSave(a) }, modifier = Modifier.testTag("download-${a.index}")) { Icon(Icons.Default.Download, "Download", tint = MaterialTheme.colorScheme.primary) }
+                            IconButton(onClick = { onOpen(a) }, modifier = Modifier.testTag("open-${a.index}")) { Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open", tint = MaterialTheme.colorScheme.primary) }
+                        }
                     }
                     toDrive[a.index]?.let { f -> androidx.compose.material3.LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().padding(start = 34.dp)) }
                 }
@@ -606,12 +628,12 @@ private fun MessageBody(
         Spacer(Modifier.height(12.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Spacer(Modifier.height(12.dp))
-        if (prepared != null) {
+        if (prepared != null && htmlFailed == null) {
             if (!imagesOn && prepared.remoteImages > 0) {
                 RemoteImagesBar(prepared.remoteImages, m.fromAddress ?: MailRepository.addressOf(m.from), onLoad = onLoadImages, onAlways = onAlwaysImages)
                 Spacer(Modifier.height(8.dp))
             }
-            HtmlMailView(prepared, loadImages = imagesOn, onLink = onLink, part = cidPart)
+            HtmlMailView(prepared, loadImages = imagesOn, onLink = onLink, part = cidPart, onFailed = { why -> htmlFailed = why })
         } else {
             val body = m.text?.takeIf { it.isNotBlank() } ?: if (m.textFrom == "none") "(this message has no text part)" else ""
             val linkColor = MaterialTheme.colorScheme.primary
@@ -619,8 +641,9 @@ private fun MessageBody(
             val linked = remember(body, linkColor, quoteColor) { linkedText(body, linkColor, quoteColor) { url -> onLink(url) } }
             SelectionContainer { Text(linked, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("message-body")) }
             val inline = remember(m) { HtmlMail.inlineImages(m) }
-            if (inline.isNotEmpty()) { Spacer(Modifier.height(8.dp)); InlineImages(inline, bytes = part, onOpen = { a -> if (onView != null) onView(a) else onSave(a) }) }
-            if (m.textFrom == "html") Text("Shown as text: the message was HTML, and this suite answers its text only.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+            if (inline.isNotEmpty()) { Spacer(Modifier.height(8.dp)); InlineImages(inline, bytes = part, onOpen = { a -> if (onView != null) onView(a) else onOpen(a) }) }
+            htmlFailed?.let { why -> Text("Shown as text: the HTML of this message could not be shown ($why).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp)) }
+            if (m.textFrom == "html" && prepared == null) Text("Shown as text: the message was HTML, and this suite answers its text only.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
         }
         Spacer(Modifier.height(48.dp))
     }

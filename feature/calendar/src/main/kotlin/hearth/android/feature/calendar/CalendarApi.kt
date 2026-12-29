@@ -197,12 +197,32 @@ data class CalendarSettings(
     @Serializable(with = LooseBoolean::class) val ai: Boolean = false,
 )
 
+/**
+ * save-suggestion's body (hearthd 0.122.0): the fields "Edit calendar entry" changed, read as calendar-add reads them;
+ * any other key is refused, so this is not an [EventWrite].
+ */
+@Serializable
+data class SuggestionSave(
+    val title: String? = null,
+    val start: String? = null,
+    val end: String? = null,
+    val location: String? = null,
+    @SerialName("all_day") val allDay: Boolean? = null,
+    val description: String? = null,
+) {
+    companion object {
+        fun of(w: EventWrite) = SuggestionSave(title = w.title, start = w.start, end = w.end, location = w.location?.takeIf { it.isNotBlank() }, allDay = w.allDay, description = w.description?.takeIf { it.isNotBlank() })
+    }
+}
+
 interface CalendarApi {
     @GET(Abilities.Paths.CALENDARS) suspend fun calendars(): CalendarsAnswer
     @POST(Abilities.Paths.CALENDAR_CREATE) suspend fun makeCalendar(@Body body: NewCalendar): CalendarInfo
     @GET(Abilities.Paths.CALENDAR_EVENTS) suspend fun events(@Query("from") from: String, @Query("to") to: String, @Query("calendar") calendar: String? = null): EventsAnswer
     @GET(Abilities.Paths.CALENDAR_EVENT) suspend fun event(@Path("calendar") calendar: String, @Path("file") file: String, @Query("recurrence_id") recurrenceId: String? = null): EventRow
     @POST(Abilities.Paths.CALENDAR_ADD) suspend fun add(@Body body: EventWrite): EventRow
+    /** The AI's proposal saved as the person edited it; it leaves the pending list. */
+    @POST(Abilities.Paths.SAVE_SUGGESTION) suspend fun saveSuggestion(@Path("token") token: String, @Body body: SuggestionSave): kotlinx.serialization.json.JsonElement
     @PATCH(Abilities.Paths.CALENDAR_UPDATE) suspend fun update(@Path("calendar") calendar: String, @Path("file") file: String, @Query("recurrence_id") recurrenceId: String?, @Body body: EventWrite): EventRow
     @DELETE(Abilities.Paths.CALENDAR_DELETE) suspend fun delete(@Path("calendar") calendar: String, @Path("file") file: String, @Query("recurrence_id") recurrenceId: String? = null, @Query("etag") etag: String? = null): DeleteAnswer
     @GET(Abilities.Paths.CALENDAR_SETTINGS) suspend fun settings(): CalendarSettings

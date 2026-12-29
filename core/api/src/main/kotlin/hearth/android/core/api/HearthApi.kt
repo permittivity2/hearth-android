@@ -32,6 +32,8 @@ interface HearthApi {
         @Query("limit") limit: Int = 50,
         @Query("before") before: Long? = null,
         @Query("q") q: String? = null,
+        /** hearthd 0.122.0: 1 lists the unread ones only (IMAP UNSEEN); sent only when the index lists the parameter. */
+        @Query("unseen") unseen: Int? = null,
     ): MailPage
     @GET(Abilities.Paths.MAIL_READ) suspend fun mailRead(@Path("uid") uid: Long, @Query("mailbox") mailbox: String): MailMessage
     @POST(Abilities.Paths.MAIL_SEND) suspend fun mailSend(@Body body: SendMailRequest): SendMailResult
@@ -66,6 +68,10 @@ interface HearthApi {
     @POST(Abilities.Paths.DRIVE_RENAME) suspend fun driveRename(@Body body: DriveRenameRequest): DriveRenameResult
     @DELETE(Abilities.Paths.DRIVE_DELETE) suspend fun driveDelete(@Query("id") id: Long): DriveDeleteResult
     @POST(Abilities.Paths.DRIVE_SHARE) suspend fun driveShare(@Body body: DriveShareRequest): DriveShareResult
+    /** hearthd 0.123.0: a new parent for the items (same ids); 409 on a name taken unless on_conflict=rename. */
+    @POST(Abilities.Paths.DRIVE_MOVE) suspend fun driveMove(@Body body: DriveMoveRequest): DriveMoveResult
+    /** hearthd 0.123.0: new items (new ids) in the folder; 507 over the quota, 413 too big for one copy. */
+    @POST(Abilities.Paths.DRIVE_COPY) suspend fun driveCopy(@Body body: DriveCopyRequest): DriveMoveResult
     // the chunked upload (UpcomingAbilities): start and finish are JSON, the parts are bytes in HearthFiles
     @POST(UpcomingAbilities.Paths.DRIVE_UPLOADS) suspend fun driveUploadStart(@Body body: UploadStartRequest): UploadStartResult
     @POST(UpcomingAbilities.Paths.DRIVE_UPLOAD_FINISH) suspend fun driveUploadFinish(@Path("id") uploadId: String): DriveItem

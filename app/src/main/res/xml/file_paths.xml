@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-files-path name="downloads" path="Download/Hearth/" />
+    <!-- the quick view's copies ("Open with") and attachments opened in another app (0.10.0) -->
+    <cache-path name="quickview" path="quickview/" />
+    <cache-path name="open" path="open/" />
 </paths>

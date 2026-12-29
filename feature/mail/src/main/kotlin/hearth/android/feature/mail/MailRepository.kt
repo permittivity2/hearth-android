@@ -86,11 +86,15 @@ class MailRepository(
      * One page, newest first; pass the page's `next` as [before] for the older ones. The first page of a folder
      * (no `before`, no search) replaces the folder's cache.
      */
-    suspend fun page(mailbox: String, before: Long? = null, q: String? = null, limit: Int = 50): MailPage {
-        val page = apiCall { client.api.mailList(mailbox = mailbox, limit = limit, before = before, q = q?.takeIf { it.isNotBlank() }) }
-        if (before == null && q.isNullOrBlank()) runCatching { cache.putPage(mailbox, page.items) }
+    suspend fun page(mailbox: String, before: Long? = null, q: String? = null, limit: Int = 50, unseen: Boolean = false): MailPage {
+        val onlyUnseen = unseen && hasServerUnread
+        val page = apiCall { client.api.mailList(mailbox = mailbox, limit = limit, before = before, q = q?.takeIf { it.isNotBlank() }, unseen = if (onlyUnseen) 1 else null) }
+        if (before == null && q.isNullOrBlank() && !onlyUnseen) runCatching { cache.putPage(mailbox, page.items) }
         return page
     }
+
+    /** hearthd 0.122.0: mail-list's `unseen=1` (the Unread view asked of the suite); older suites: the phone filters what it has. */
+    val hasServerUnread: Boolean get() = index()[hearth.android.core.api.Abilities.Ids.MAIL_LIST]?.takes("unseen") == true
 
     /** The newest [limit] headers of a folder without touching the cache's page (the poll's fallback). */
     suspend fun newest(mailbox: String, limit: Int = 20): MailPage = apiCall { client.api.mailList(mailbox = mailbox, limit = limit) }

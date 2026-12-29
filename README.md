@@ -98,6 +98,19 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   when counted); a **long press** on a message selects it as before and offers **Add to Notes**, **Add to Notes and
   edit** and **Create calendar entry** (filled by plain rules: "tomorrow 3pm", 12/31, 31 Dec 2026, a weekday and a time;
   else today at the next hour) or **Edit calendar entry** when the suite's calendar AI proposed one for that message.
+- **0.10.0** (hearthd 0.123.0): **HTML mail fixed** -- 0.9.0's request filter answered the page itself (Chromium loads it
+  as `data:text/html;base64,`) with 403 while images were held back, so every HTML mail showed "Webpage not available";
+  now the page and `data:` loads pass, a `cid:` part comes from mail-attachment, any other http(s) piece is an empty 200
+  until "Load images", and a page that still fails falls back to the text with why; the suite's `html`, `content_id` and
+  `inline` (0.122.0) are used. **The bottom tabs**: a tab always opens at its root (never the message, note or page left
+  open in it), keeps its root's scroll and the drive's folder, and a tap on the tab on the screen goes back to its top;
+  "Open in Drive" after Save to Drive is the Drive tab at that folder, as is a folder hit of the search. **Drive: Move
+  to... and Copy to...** (drive-move, drive-copy) from a row's menu or a long-press selection (Select all, Move, Copy,
+  Trash), a folder picker with New folder, a name clash on a move asked as Keep both / Cancel, the server's sentences
+  on a refusal (over the quota, too big). **Attachments**: Download saves into Downloads/Hearth (a taken name numbered
+  "name (2).ext") and says so with an Open action; Open opens it from the app's cache through the chooser. **Unread**
+  asks the suite (`mail-list unseen=1`) where it can, the phone's filter otherwise. **Edit calendar entry** saves the
+  suite's proposal with the edited fields (save-suggestion), matched to the mail by its mailbox and uid or Message-ID.
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

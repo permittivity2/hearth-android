@@ -75,6 +75,8 @@ fun NotesListScreen(repo: NotesRepository, onOpen: (Long) -> Unit, onNew: () -> 
     var trashing by remember { mutableStateOf<Note?>(null) }
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
     LaunchedEffect(Unit) { vm.resumed() }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    hearth.android.core.ui.OnTabReselect("notes") { listState.animateScrollToItem(0) }
 
     Scaffold(
         modifier = modifier,
@@ -91,7 +93,7 @@ fun NotesListScreen(repo: NotesRepository, onOpen: (Long) -> Unit, onNew: () -> 
             when {
                 state.loading && state.notes.isEmpty() -> LoadingBox(label = "Loading notes")
                 state.notes.isEmpty() && state.error == null -> EmptyState(if (state.query.isBlank()) "No notes yet" else "No note matches", detail = if (state.query.isBlank()) "Write the first one with the + button." else null, icon = Icons.AutoMirrored.Filled.Note)
-                else -> LazyColumn(Modifier.fillMaxSize()) {
+                else -> LazyColumn(Modifier.fillMaxSize(), state = listState) {
                     items(state.notes, key = { it.noteId }) { n ->
                         Column(Modifier.fillMaxWidth().clickable { onOpen(n.noteId) }) {
                             Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {

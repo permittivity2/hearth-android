@@ -17,3 +17,20 @@ interface Downloader {
         fetch: suspend (into: OutputStream, progress: Progress) -> DownloadInfo,
     ): SavedFile
 }
+
+/**
+ * A free name beside the [taken] ones (0.10.0, Downloads): the name itself, else "name (2).ext", "(3)" ... -- the
+ * suite's own numbering; case does not count (Downloads' file systems ignore it).
+ */
+object NumberedName {
+    fun free(name: String, taken: Collection<String>): String {
+        val lower = taken.map { it.lowercase() }.toSet()
+        if (name.lowercase() !in lower) return name
+        val dot = name.lastIndexOf('.').takeIf { it > 0 }
+        val base = if (dot != null) name.substring(0, dot) else name
+        val ext = if (dot != null) name.substring(dot) else ""
+        var n = 2
+        while ("$base ($n)$ext".lowercase() in lower) n++
+        return "$base ($n)$ext"
+    }
+}

@@ -217,6 +217,54 @@ data class DriveDeleteResult(
     val trashed: Int = 0,
 )
 
+/**
+ * `drive-move` / `drive-copy` (hearthd 0.123.0): the items by id into the folder [toId] (null: the top, sent as `to: "/"`).
+ * A move refuses a name already there unless [onConflict] is `rename`; a copy always takes the next free name.
+ */
+@Serializable
+data class DriveMoveRequest(val ids: List<Long>, @SerialName("to_id") val toId: Long? = null, val to: String? = null, @SerialName("on_conflict") val onConflict: String? = null)
+
+@Serializable
+data class DriveCopyRequest(val ids: List<Long>, @SerialName("to_id") val toId: Long? = null, val to: String? = null)
+
+/** One row a move or a copy answered: as drive-list spells it, with `renamed` (a free name taken) and a copy's `source_id`. */
+@Serializable
+data class DriveMovedItem(
+    val id: Long,
+    @SerialName("parent_id") val parentId: Long? = null,
+    val name: String = "",
+    val path: String? = null,
+    val kind: String? = null,
+    val size: Long? = null,
+    @SerialName("is_dir") val isDir: Boolean = false,
+    @Serializable(with = LooseBoolean::class) val renamed: Boolean = false,
+    @SerialName("source_id") val sourceId: Long? = null,
+)
+
+/** An item that did not go, and the server's words for why. */
+@Serializable
+data class DriveFailedItem(val path: String? = null, val why: String? = null) {
+    val name: String get() = path?.substringAfterLast('/').orEmpty()
+    /** "there is already something called a.jpg there": a move's name clash, which Keep both answers. */
+    val nameTaken: Boolean get() = why?.contains("already something called", ignoreCase = true) == true
+}
+
+@Serializable
+data class DriveMoveResult(
+    @Serializable(with = LooseBoolean::class) val ok: Boolean = true,
+    val done: List<String> = emptyList(),
+    val ids: List<Long> = emptyList(),
+    @SerialName("source_ids") val sourceIds: List<Long> = emptyList(),
+    val count: Int = 0,
+    val failed: List<DriveFailedItem> = emptyList(),
+    val notice: String? = null,
+    val items: List<DriveMovedItem> = emptyList(),
+    val to: String? = null,
+    @SerialName("to_id") val toId: Long? = null,
+    val files: Long? = null,
+    val bytes: Long? = null,
+)
+
 @Serializable
 data class DriveShareRequest(val id: Long, @SerialName("expires_days") val expiresDays: Int = 7)
 
@@ -448,6 +496,10 @@ data class CalendarSuggestion(
     val subject: String? = null,
     val sender: String? = null,
     val dated: Int? = null,
+    /** hearthd 0.122.0: the mail it came from -- its Message-ID, and where the API found it (INBOX or the Archive; null: in neither). */
+    @SerialName("message_id") val messageId: String? = null,
+    val mailbox: String? = null,
+    val uid: Long? = null,
 )
 
 @Serializable

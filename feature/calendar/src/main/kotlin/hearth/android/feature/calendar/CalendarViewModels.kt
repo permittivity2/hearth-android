@@ -291,7 +291,9 @@ data class EventEditState(val loaded: EventForm? = null, val form: EventForm = E
  */
 class EventEditViewModel(private val repo: CalendarRepository, private val calendar: String?, private val file: String?, private val recurrenceId: String?, private val scope: Scope,
                          day: LocalDate?, private val zone: () -> ZoneId = { ZoneId.systemDefault() }, title: String? = null, notes: String? = null,
-                         time: java.time.LocalTime? = null, allDay: Boolean = false, location: String? = null) : ViewModel() {
+                         time: java.time.LocalTime? = null, allDay: Boolean = false, location: String? = null,
+                         /** The suite's proposal this form completes (0.10.0, "Edit calendar entry"): Save saves it as edited. */
+                         private val suggestion: String? = null) : ViewModel() {
     private val _state = MutableStateFlow(EventEditState(loading = file != null, form = EventForm.new(day ?: LocalDate.now(zone()), zone()).let { f ->
         f.copy(title = title?.trim()?.take(250) ?: f.title, description = notes ?: f.description, location = location?.trim() ?: f.location).let { g -> EventForm.at(g, time, allDay) }
     }))
@@ -356,7 +358,13 @@ class EventEditViewModel(private val repo: CalendarRepository, private val calen
         if (f.endsBeforeStart) { _state.update { it.copy(error = "The end is before the start.") }; return }
         viewModelScope.launch {
             val z = zone()
-            if (isNew) repo.create(EventForm.full(f, z))
+            val full = EventForm.full(f, z)
+            if (isNew && suggestion != null && repo.savesEditedSuggestions) {
+                // the proposal saved as edited; a suite that refuses it (the proposal gone meanwhile) still gets the event
+                val r = runCatching { repo.saveSuggestion(suggestion, full) }
+                if (r.isFailure) { repo.create(full); _state.update { it.copy(error = "Saved as a new event: the suite's proposal could not be completed (${r.exceptionOrNull()?.userMessage()}).") } }
+            }
+            else if (isNew) repo.create(full)
             else {
                 val row = s.row ?: return@launch
                 val w = EventForm.diff(s.loaded ?: f, f, z, withRepeat = showsRepeat, etag = row.etag, withGuests = editsGuests, withMove = movesCalendar)

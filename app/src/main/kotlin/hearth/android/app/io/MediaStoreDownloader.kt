@@ -63,12 +63,23 @@ class MediaStoreDownloader(private val context: Context) : Downloader {
         }
     }
 
-    private suspend fun saveToMediaStore(name: String, mimeType: String?, fetch: suspend (OutputStream, Progress) -> DownloadInfo, progress: Progress): SavedFile {
+    /** The names this app already has in Downloads/Hearth/ beginning like [name]'s base (what MediaStore shows an app without a permission: its own). */
+    private fun takenNames(name: String): List<String> = runCatching {
+        val base = name.substringBeforeLast('.').ifEmpty { name }.replace("%", "\\%").replace("_", "\\_")
+        context.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+            "${MediaStore.Downloads.RELATIVE_PATH} = ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ? ESCAPE '\\'", arrayOf(RELATIVE + "/", "$base%"), null)?.use { c ->
+            buildList { while (c.moveToNext()) c.getString(0)?.let { add(it) } }
+        } ?: emptyList()
+    }.getOrDefault(emptyList())
+
+    private suspend fun saveToMediaStore(requested: String, mimeType: String?, fetch: suspend (OutputStream, Progress) -> DownloadInfo, progress: Progress): SavedFile {
         val resolver = context.contentResolver
+        // a name already there gets a number, "chart (2).png", as the suite numbers them (MediaStore's own would be "chart (1).png")
+        val name = hearth.android.core.api.NumberedName.free(requested, takenNames(requested))
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
             put(MediaStore.Downloads.MIME_TYPE, mimeType ?: "application/octet-stream")
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Hearth")
+            put(MediaStore.Downloads.RELATIVE_PATH, RELATIVE)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("Downloads refused the file")
@@ -77,7 +88,9 @@ class MediaStoreDownloader(private val context: Context) : Downloader {
             val info = resolver.openOutputStream(uri)!!.use { out -> fetch(out) { done, total -> written = done; progress(done, total) } }
             val finalType = info.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: mimeType
             resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0); finalType?.let { put(MediaStore.Downloads.MIME_TYPE, it) } }, null, null)
-            return SavedFile(name, uri.toString(), finalType, written)
+            // the name MediaStore kept (it numbers a clash with a file another app put there)
+            val kept = runCatching { resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } }.getOrNull() ?: name
+            return SavedFile(kept, uri.toString(), finalType, written)
         } catch (e: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw e
@@ -86,9 +99,7 @@ class MediaStoreDownloader(private val context: Context) : Downloader {
 
     private suspend fun saveToFile(name: String, mimeType: String?, fetch: suspend (OutputStream, Progress) -> DownloadInfo, progress: Progress): SavedFile {
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Hearth").apply { mkdirs() }
-        var file = File(dir, name)
-        var n = 1
-        while (file.exists()) { file = File(dir, name.substringBeforeLast('.') + " ($n)" + name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }); n++ }
+        val file = File(dir, hearth.android.core.api.NumberedName.free(name, dir.list()?.toList() ?: emptyList()))
         var written = 0L
         val info = file.outputStream().use { out -> fetch(out) { done, total -> written = done; progress(done, total) } }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
@@ -97,6 +108,7 @@ class MediaStoreDownloader(private val context: Context) : Downloader {
 
     companion object {
         const val CHANNEL = "transfers"
+        val RELATIVE: String = Environment.DIRECTORY_DOWNLOADS + "/Hearth"
         fun safeName(s: String): String = s.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().ifEmpty { "download" }.take(200)
     }
 }
