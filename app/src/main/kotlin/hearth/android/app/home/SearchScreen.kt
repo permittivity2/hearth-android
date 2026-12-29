@@ -78,6 +78,10 @@ sealed interface SearchTarget {
     data class Folder(val id: Long, val name: String) : SearchTarget
     data class File(val id: Long, val name: String) : SearchTarget
     data class Web(val url: String) : SearchTarget
+    /** A calendar hit: the event's file in its calendar (the hit's link ends `/<calendar>/<file>.ics`). */
+    data class Event(val calendar: String, val file: String, val url: String? = null) : SearchTarget
+    /** A contacts hit: the card (the hit's link ends `/c/<uid>`). */
+    data class Contact(val uid: String, val url: String? = null) : SearchTarget
 
     companion object {
         /** The hit's place in the app, read from its fields and the link the suite gives it; null when it names nothing. */
@@ -97,6 +101,8 @@ sealed interface SearchTarget {
                         else -> File(id, name)
                     }
                 }
+                "calendar" -> url?.let { u -> Regex("/([^/?#]+)/([^/?#]+\\.ics)(?:[?#]|$)").find(u)?.let { m -> Event(java.net.URLDecoder.decode(m.groupValues[1], "UTF-8"), java.net.URLDecoder.decode(m.groupValues[2], "UTF-8"), u) } ?: Web(u) }
+                "contacts" -> url?.let { u -> Regex("/c/([^/?#]+)").find(u)?.let { m -> Contact(java.net.URLDecoder.decode(m.groupValues[1], "UTF-8"), u) } ?: Web(u) }
                 else -> url?.let { Web(it) }
             }
         }

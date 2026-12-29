@@ -55,4 +55,10 @@ class SearchTargetTest {
         assertEquals(4L, NoteMatch.pick(notes, "Untitled", null))
         assertEquals(null, NoteMatch.pick(notes, "Bread", null))
     }
+
+    @Test fun `a calendar hit opens its event and a contacts hit its card, in the app`() {
+        assertEquals(SearchTarget.Event("calendar", "3d93e9.ics", "https://calendar.example.test/app-m1%40example.test/calendar/3d93e9.ics"),
+            SearchTarget.of("calendar", SearchHit(kind = "event", url = "https://calendar.example.test/app-m1%40example.test/calendar/3d93e9.ics")))
+        assertEquals(SearchTarget.Contact("d18022", "https://contacts.example.test/c/d18022"), SearchTarget.of("contacts", SearchHit(kind = "contact", url = "https://contacts.example.test/c/d18022")))
+    }
 }

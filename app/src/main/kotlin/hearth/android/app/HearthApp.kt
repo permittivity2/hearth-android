@@ -161,6 +161,7 @@ class AccountGraph internal constructor(
         runCatching { mailLive.scope.cancel() }
         runCatching { inviteScope.cancel() }
         runCatching { cache.delete() }
+        runCatching { Pim.purge(app, baseDomain) }
         indexPrefs.edit().remove("index.$baseDomain").remove("account.$baseDomain").apply()
     }
 
@@ -169,6 +170,7 @@ class AccountGraph internal constructor(
         runCatching { mailLive.scope.cancel() }
         runCatching { inviteScope.cancel() }
         runCatching { cache.db.close() }
+        runCatching { Pim.close(baseDomain) }
     }
 }
 

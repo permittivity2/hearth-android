@@ -14,6 +14,9 @@ import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Search
 import hearth.android.core.api.hasSearch
 import hearth.android.core.api.hasInvites
@@ -67,6 +70,14 @@ import hearth.android.feature.mail.MailRoutes
 import hearth.android.feature.mail.mailGraph
 import hearth.android.feature.notes.NotesRoutes
 import hearth.android.feature.notes.notesGraph
+import hearth.android.feature.calendar.CalendarRoutes
+import hearth.android.feature.calendar.calendarGraph
+import hearth.android.feature.calendar.hasCalendar
+import hearth.android.feature.contacts.ContactsRoutes
+import hearth.android.feature.contacts.contactsGraph
+import hearth.android.feature.contacts.hasContacts
+import hearth.android.feature.mail.ComposeSeed
+import hearth.android.app.Pim
 import kotlinx.coroutines.launch
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
@@ -131,6 +142,8 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
     val invites = if (index.hasInvites) acct.invites else null
     val tabs = buildList {
         if (index.hasMail) add(Tab(MailRoutes.LIST, "Mail", Icons.Default.Email))
+        if (index.hasCalendar) add(Tab(CalendarRoutes.HOME, "Calendar", Icons.Default.CalendarMonth))
+        if (index.hasContacts) add(Tab(ContactsRoutes.LIST, "Contacts", Icons.Default.Contacts))
         if (index.hasDrive) add(Tab("drive", "Drive", Icons.Default.Folder))
         if (index.hasNotes) add(Tab(NotesRoutes.LIST, "Notes", Icons.AutoMirrored.Filled.Note))
         if (index.hasSearch) add(Tab("search", "Search", Icons.Default.Search))
@@ -139,19 +152,35 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
     }
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination
+    fun isOn(tab: Tab) = current?.hierarchy?.any { it.route?.substringBefore('/')?.substringBefore('?') == tab.route.substringBefore('/') } == true
+    fun go(tab: Tab) = nav.navigate(tab.route) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
+    // a phone shows five tabs and More (the rest) once the suite offers more than six; a tablet shows them all in a rail
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    val (primary, more) = if (wide || tabs.size <= 6) tabs to emptyList() else tabs.take(5) to tabs.drop(5)
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                tabs.forEach { tab ->
-                    val selected = current?.hierarchy?.any { it.route?.substringBefore('/')?.substringBefore('?') == tab.route.substringBefore('/') } == true
-                    NavigationBarItem(selected = selected, onClick = {
-                        nav.navigate(tab.route) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
-                    }, icon = { Icon(tab.icon, contentDescription = tab.label) }, label = { Text(tab.label) })
+            if (!wide) NavigationBar {
+                primary.forEach { tab -> NavigationBarItem(selected = isOn(tab), onClick = { go(tab) }, icon = { Icon(tab.icon, contentDescription = tab.label) }, label = { Text(tab.label, maxLines = 1) }) }
+                if (more.isNotEmpty()) {
+                    var open by remember { mutableStateOf(false) }
+                    val on = more.firstOrNull { isOn(it) }
+                    NavigationBarItem(selected = on != null, onClick = { open = true }, label = { Text(on?.label ?: "More", maxLines = 1) }, icon = {
+                        androidx.compose.foundation.layout.Box {
+                            Icon(on?.icon ?: Icons.Default.MoreHoriz, contentDescription = "More")
+                            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                                more.forEach { tab -> androidx.compose.material3.DropdownMenuItem(text = { Text(tab.label) }, leadingIcon = { Icon(tab.icon, null) }, onClick = { open = false; go(tab) }) }
+                            }
+                        }
+                    })
                 }
             }
         },
     ) { padding ->
-        NavHost(nav, startDestination = tabs.first().route, modifier = Modifier.padding(padding).consumeWindowInsets(padding)) {
+        androidx.compose.foundation.layout.Row(Modifier.padding(padding).consumeWindowInsets(padding)) {
+        if (wide) androidx.compose.material3.NavigationRail {
+            tabs.forEach { tab -> androidx.compose.material3.NavigationRailItem(selected = isOn(tab), onClick = { go(tab) }, icon = { Icon(tab.icon, contentDescription = tab.label) }, label = { Text(tab.label, maxLines = 1) }) }
+        }
+        NavHost(nav, startDestination = tabs.first().route, modifier = Modifier.weight(1f)) {
             if (index.hasMail) mailGraph(nav, acct.mail, graph.downloader, openUri, enqueueSend = { graph.jobs.runOutbox() }, driveFilePickerRoute = if (index.hasDrive) DRIVE_PICK else null, accountControl = accountControl, invites = invites,
                 onViewAttachment = { mailbox, uid, a -> nav.navigate("mail/attachment/${Uri.encode(mailbox)}/$uid/${a.index}?name=${Uri.encode(a.name ?: "")}&type=${Uri.encode(a.type ?: "")}") })
             if (index.hasDrive) {
@@ -213,6 +242,8 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                             if (quickViewKind(t.name, null, DriveRepository.mimeOf(item)) != null) nav.navigate("drive/view/${t.id}?name=${Uri.encode(t.name)}&kind=")
                             else scope.launch { runCatching { acct.drive.download(item, graph.downloader) }.onSuccess { f -> openUri(f.uri, f.mimeType) } }
                         }
+                        is SearchTarget.Event -> if (index.hasCalendar) nav.navigate(CalendarRoutes.event(t.calendar, t.file, null)) else t.url?.let { u -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u))) } }
+                        is SearchTarget.Contact -> if (index.hasContacts) nav.navigate(ContactsRoutes.contact(t.uid)) else t.url?.let { u -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u))) } }
                         is SearchTarget.Web -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(t.url))) }
                     }
                 }, invites = invites)
@@ -233,6 +264,14 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                 ConnectScreen(graph, ConnectTarget(bd, u), onBack = { nav.popBackStack() }, onDone = { nav.popBackStack(ACCOUNTS, inclusive = false) })
             }
             composable("about") { AboutScreen(graph, acct, onBack = { nav.popBackStack() }) }
+            // contacts and calendar (0.7.0): each account's own copy and waiting changes (Pim)
+            val inviteIcon: (@Composable () -> Unit)? = invites?.let { m -> { hearth.android.core.ui.InviteAction(m) } }
+            if (index.hasCalendar) calendarGraph(nav, { Pim.calendar(context, acct) }, invites = inviteIcon)
+            if (index.hasContacts) contactsGraph(nav, { Pim.contacts(context, acct) }, invites = inviteIcon, onMail = { address ->
+                if (index.hasMail) nav.navigate(MailRoutes.compose(ComposeSeed(to = address)))
+                else runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_SENDTO, Uri.parse("mailto:" + Uri.encode(address)))) }
+            })
+        }
         }
     }
 }

@@ -67,6 +67,8 @@ dependencies {
     implementation(project(":feature:drive"))
     implementation(project(":feature:notes"))
     implementation(project(":feature:chat"))
+    implementation(project(":feature:contacts"))
+    implementation(project(":feature:calendar"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
