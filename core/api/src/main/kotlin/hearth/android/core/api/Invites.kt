@@ -22,6 +22,14 @@ data class InvitesAnswer(
     val reason: String? = null,
     val items: List<InviteItem> = emptyList(),
     val total: Int = 0,
+    /** An administrator made the account unlimited: `left` then reads 999 for older clients; show "unlimited". */
+    @Serializable(with = LooseBoolean::class) val unlimited: Boolean = false,
+    /** Since identity 018 (hearthd 0.117.0): at most [limit] invites in any [windowDays] days (null when unlimited). */
+    val limit: Int? = null,
+    @SerialName("window_days") val windowDays: Int? = null,
+    /** When none is left: the days until the oldest invite of the window leaves it, and the moment (ISO 8601). */
+    @SerialName("next_free_in_days") val nextFreeInDays: Double? = null,
+    @SerialName("next_free_at") val nextFreeAt: String? = null,
 )
 
 @Serializable
@@ -48,6 +56,7 @@ data class InviteSendResult(
     val address: String = "",
     @Serializable(with = LooseBoolean::class) val mailed: Boolean = false,
     val left: Int = 0,
+    @Serializable(with = LooseBoolean::class) val unlimited: Boolean = false,
     @SerialName("expires_at") val expiresAt: String? = null,
     @SerialName("mail_error") val mailError: String? = null,
     val link: String? = null,

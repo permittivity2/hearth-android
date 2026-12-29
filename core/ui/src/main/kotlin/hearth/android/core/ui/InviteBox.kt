@@ -73,6 +73,10 @@ data class InviteBoxState(
     val left: Int = 0,
     val reason: String? = null,
     val opensInDays: Int? = null,
+    /** An administrator made the account unlimited (the suite's `left` then reads 999). */
+    val unlimited: Boolean = false,
+    /** None left in the window: whole days until the next one (hearthd 0.117.0; null from older suites). */
+    val nextFreeInDays: Int? = null,
     val loadError: String? = null,
     val sending: Boolean = false,
     /** The last send's words: the suite's sentence on a refusal, or what happened on success. */
@@ -83,8 +87,9 @@ data class InviteBoxState(
     val words: String get() = when {
         !known && loadError != null -> "Invites: ${loadError}"
         !known -> "Checking invites"
+        open && unlimited -> "Invites: unlimited"
         open -> "You have $left invite${if (left == 1) "" else "s"} left"
-        else -> frozenWords(reason, opensInDays, left)
+        else -> frozenWords(reason, opensInDays, left, nextFreeInDays)
     }
 
     /** The whole sentence, shown under a frozen box when it says more than [words]. */
@@ -94,13 +99,20 @@ data class InviteBoxState(
         fun of(a: InvitesAnswer): InviteBoxState = InviteBoxState(
             known = true, open = a.open, left = a.left.coerceAtLeast(0), reason = a.reason,
             opensInDays = a.opensInDays?.let { kotlin.math.ceil(it).toInt().coerceAtLeast(1) },
+            unlimited = a.unlimited,
+            nextFreeInDays = a.nextFreeInDays?.let { kotlin.math.ceil(it).toInt().coerceAtLeast(1) },
         )
 
+        private fun days(n: Int) = "$n day${if (n == 1) "" else "s"}"
+
         /** "Invites open in 12 days", "No invites left", "Invites are paused", ... as the suite's own header words them. */
-        fun frozenWords(reason: String?, opensInDays: Int?, left: Int): String {
+        fun frozenWords(reason: String?, opensInDays: Int?, left: Int, nextFreeInDays: Int? = null): String {
             val r = reason?.lowercase().orEmpty()
+            // an older suite says the wait only in its sentence: "You have no invites left. Next invite in 3 days."
+            val nextFree = nextFreeInDays ?: Regex("next invite in (\\d+) day").find(r)?.groupValues?.get(1)?.toIntOrNull()
             return when {
-                opensInDays != null -> "Invites open ${if (r.contains("again")) "again " else ""}in $opensInDays day${if (opensInDays == 1) "" else "s"}"
+                opensInDays != null -> "Invites open ${if (r.contains("again")) "again " else ""}in ${days(opensInDays)}"
+                nextFree != null && !(r.contains("limited") || r.contains("banned") || r.contains("off on this suite")) -> "Next invite in ${days(nextFree)}"
                 r.contains("no invites left") || (reason == null && left <= 0) -> "No invites left"
                 r.contains("limited") || r.contains("banned") -> "Invites are paused"
                 r.contains("off on this suite") -> "Invites are off"
@@ -140,9 +152,11 @@ class InviteBoxModel(private val source: InviteSource, private val scope: Corout
         val ok = runCatching { source.send(a) }.fold(
             onSuccess = { r ->
                 val left = r.left.coerceAtLeast(0)
+                val unlimited = r.unlimited || _state.value.unlimited
                 val words = if (r.mailError != null) "Invite made for ${r.address.ifBlank { a }}, but the mail did not go out (${r.mailError}). Give them this link yourself: ${r.link ?: "(none)"}"
+                            else if (unlimited) "Invite sent to ${r.address.ifBlank { a }}."
                             else "Invite sent to ${r.address.ifBlank { a }}. You have $left invite${if (left == 1) "" else "s"} left."
-                _state.update { it.copy(sending = false, left = left, open = it.open && left > 0, message = words, messageIsError = r.mailError != null) }
+                _state.update { it.copy(sending = false, left = left, open = it.open && (unlimited || left > 0), message = words, messageIsError = r.mailError != null) }
                 true
             },
             onFailure = { e -> _state.update { it.copy(sending = false, message = e.userMessage(), messageIsError = true) }; false },
@@ -173,7 +187,7 @@ fun InviteAction(model: InviteBoxModel, modifier: Modifier = Modifier) {
     val usable = state.known && state.open
     Box(modifier) {
         IconButton(onClick = { expanded = true; model.refresh() }, modifier = Modifier.testTag("invite-compact").semantics { contentDescription = "Invite: ${state.words}" }) {
-            BadgedBox(badge = { if (usable && state.left > 0) Badge { Text(state.left.toString()) } }) {
+            BadgedBox(badge = { if (usable && state.unlimited) Badge { Text("\u221E") } else if (usable && state.left > 0) Badge { Text(state.left.toString()) } }) {
                 Icon(Icons.Default.PersonAdd, contentDescription = null,
                     tint = if (usable) LocalContentColor.current else LocalContentColor.current.copy(alpha = 0.38f))
             }

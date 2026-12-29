@@ -1,5 +1,6 @@
 package hearth.android.app
 
+import hearth.android.core.api.hasMailIdentities
 import android.app.Application
 import android.content.Context
 import android.util.Log
@@ -100,7 +101,11 @@ class AccountGraph internal constructor(
 
     /** This account's mail bus: a change made here is confirmed with this suite, never another's. */
     val mailLive = MailLive()
-    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive)
+    /** This account's From menu (`mail-identities`), asked once and kept while the app runs. */
+    val identityBook = hearth.android.feature.mail.IdentityBook {
+        if (_index.value.hasMailIdentities) hearth.android.core.api.apiCall { client().api.mailIdentities() } else null
+    }
+    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive, account = { _address.value.takeIf { '@' in it } }, book = identityBook)
     val drive: DriveRepository get() = DriveRepository(client(), { _index.value }, driveCache)
     val notes: NotesRepository get() = NotesRepository(client(), notesCache)
     val chat: ChatRepository get() = ChatRepository.stub { _index.value }

@@ -34,6 +34,10 @@ interface HearthApi {
     ): MailPage
     @GET(Abilities.Paths.MAIL_READ) suspend fun mailRead(@Path("uid") uid: Long, @Query("mailbox") mailbox: String): MailMessage
     @POST(Abilities.Paths.MAIL_SEND) suspend fun mailSend(@Body body: SendMailRequest): SendMailResult
+    /** `mail-identities` (Identities.kt): the addresses the account may write from. */
+    @GET(Abilities.Paths.MAIL_IDENTITIES) suspend fun mailIdentities(): MailIdentities
+    @POST(Abilities.Paths.MAIL_DRAFT_SAVE) suspend fun mailDraftSave(@Body body: DraftSaveRequest): DraftSaveResult
+    @DELETE(Abilities.Paths.MAIL_DRAFT_DELETE) suspend fun mailDraftDelete(@Path("uid") uid: Long): JsonElement
     @POST(Abilities.Paths.MAIL_MOVE) suspend fun mailMove(@Path("uid") uid: Long, @Body body: MoveMailRequest): MoveMailResult
     @POST(Abilities.Paths.MAIL_FLAG) suspend fun mailFlag(@Path("uid") uid: Long, @Body body: FlagMailRequest): FlagMailResult
     @DELETE(Abilities.Paths.MAIL_DELETE) suspend fun mailDelete(@Path("uid") uid: Long, @Query("mailbox") mailbox: String): DeleteMailResult

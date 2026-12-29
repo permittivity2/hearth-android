@@ -198,13 +198,23 @@ data class MessageState(
     val saving: Set<Int> = emptySet(),
     val gone: Boolean = false,
     val mailboxes: List<Mailbox> = emptyList(),
-)
+    /** What a reply's From is chosen by: the suite's list once asked, the account's own address and domain before. */
+    val rules: FromRules = FromRules.NONE,
+) {
+    /** A draft: the screen offers to go on writing it. */
+    val isDraft: Boolean get() = message?.flags?.draft == true ||
+        mailboxes.firstOrNull { it.name == message?.mailbox }?.role.equals("drafts", ignoreCase = true) ||
+        message?.mailbox.equals("Drafts", ignoreCase = true)
+}
 
 class MessageViewModel(private val repo: MailRepository, private val mailbox: String, private val uid: Long, private val downloader: Downloader) : ViewModel() {
-    private val _state = MutableStateFlow(MessageState())
+    private val _state = MutableStateFlow(MessageState(rules = FromRules.of(repo.identities.current, repo.account())))
     val state: StateFlow<MessageState> = _state.asStateFlow()
 
-    init { load() }
+    init {
+        load()
+        viewModelScope.launch { val r = repo.fromRules(); _state.update { it.copy(rules = r) } }
+    }
 
     fun load() {
         viewModelScope.launch {
@@ -267,15 +277,33 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
     fun clearNotice() { _state.update { it.copy(notice = null) } }
 }
 
-/** What a compose screen starts from. */
-data class ComposeSeed(val to: String = "", val cc: String = "", val subject: String = "", val text: String = "", val inReplyTo: String? = null) {
+/**
+ * What a compose screen starts from. [from] is the From it opens with (null: the account's own address once known);
+ * [draftUid] the draft it was opened from, saved over and deleted once the message is queued.
+ */
+data class ComposeSeed(
+    val to: String = "", val cc: String = "", val subject: String = "", val text: String = "", val inReplyTo: String? = null,
+    val from: String? = null, val draftUid: Long? = null, val bcc: String = "",
+) {
     companion object {
-        fun reply(m: MailMessage, all: Boolean = false): ComposeSeed {
-            val to = m.replyTo ?: m.fromAddress ?: MailRepository.addressOf(m.from) ?: ""
-            val cc = if (all) listOfNotNull(m.to, m.cc).joinToString(", ") else ""
-            return ComposeSeed(to = to, cc = cc, subject = MailRepository.replySubject(m.subject), text = MailRepository.quoted(m), inReplyTo = m.messageId)
+        /** A reply leaves from the address the message came to when that is the account's ([FromRules]); else the default. */
+        fun reply(m: MailMessage, all: Boolean = false, rules: FromRules = FromRules.NONE): ComposeSeed {
+            val to = m.replyTo?.takeIf { it.isNotBlank() } ?: m.fromAddress ?: MailRepository.addressOf(m.from) ?: ""
+            val cc = if (all) ReplyFrom.replyAllCc(m, to, rules) else ""
+            return ComposeSeed(to = to, cc = cc, subject = MailRepository.replySubject(m.subject), text = MailRepository.quoted(m), inReplyTo = m.messageId, from = ReplyFrom.replyFrom(m, rules))
         }
-        fun forward(m: MailMessage): ComposeSeed = ComposeSeed(subject = MailRepository.forwardSubject(m.subject), text = MailRepository.forwarded(m))
+        fun forward(m: MailMessage, rules: FromRules = FromRules.NONE): ComposeSeed =
+            ComposeSeed(subject = MailRepository.forwardSubject(m.subject), text = MailRepository.forwarded(m), from = ReplyFrom.replyFrom(m, rules))
+        /** A draft opened to go on writing: its fields, its From, and its uid to save over. */
+        fun draft(m: MailMessage): ComposeSeed = ComposeSeed(
+            to = m.to.orEmpty(), cc = m.cc.orEmpty(), subject = m.subject.orEmpty(), text = m.text.orEmpty(), inReplyTo = m.inReplyTo,
+            from = m.fromAddress ?: MailRepository.addressOf(m.from), draftUid = m.uid,
+        )
+        /** A message the outbox could not send, opened again to fix (its From, say): attachments are not carried. */
+        fun outbox(item: OutboxItem): ComposeSeed = ComposeSeed(
+            to = item.to.joinToString(", "), cc = item.cc.joinToString(", "), bcc = item.bcc.joinToString(", "), subject = item.subject, text = item.text,
+            inReplyTo = item.inReplyTo, from = item.from,
+        )
     }
 }
 
@@ -289,18 +317,70 @@ data class ComposeState(
     val queuedId: Long? = null,
     val attachments: List<OutboxAttachment> = emptyList(),
     val driveFiles: List<DriveAttachment> = emptyList(),
+    /** The From this message leaves from; null until the account's own address is known (the suite then picks). */
+    val from: String? = null,
+    val rules: FromRules = FromRules.NONE,
+    /** The From menu's rows (the suite's list), and whether it is being asked. */
+    val choices: List<FromChoice> = emptyList(),
+    val choicesLoading: Boolean = false,
+    val choicesError: String? = null,
+    /** The draft this message is saved as (mail-draft-save's uid), saved over on the next save. */
+    val draftUid: Long? = null,
+    val savingDraft: Boolean = false,
+    val notice: String? = null,
+    /** The draft was saved and the screen may close (Save draft from the discard question). */
+    val closeAfterSave: Boolean = false,
 ) {
     val attachmentBytes: Long get() = attachments.sumOf { if (it.size > 0) it.size else 0L }
 }
 
 /**
  * Writing a message: Send puts it in the outbox (Room) and asks for a send run; the row is sent at once when the
- * network is there and waits otherwise. The screen never blocks on the server.
+ * network is there and waits otherwise. The screen never blocks on the server. The From starts as the seed says (a
+ * reply: the address the message came to) and may be picked from the suite's list or typed; it is this message's
+ * alone -- kept with its draft and its outbox row, never remembered for the next message.
  */
-class ComposeViewModel(private val repo: MailRepository, private val onQueued: () -> Unit) : ViewModel() {
-    private val _state = MutableStateFlow(ComposeState())
+class ComposeViewModel(private val repo: MailRepository, private val onQueued: () -> Unit, seed: ComposeSeed = ComposeSeed()) : ViewModel() {
+    private val _state = MutableStateFlow(ComposeState(
+        from = seed.from ?: FromRules.of(repo.identities.current, repo.account()).own, draftUid = seed.draftUid,
+        rules = FromRules.of(repo.identities.current, repo.account()),
+        choices = FromChoice.of(repo.identities.current, repo.account(), seed.from),
+    ))
     val state: StateFlow<ComposeState> = _state.asStateFlow()
     val takesAttachments: Boolean get() = repo.sendTakesAttachments()
+    val keepsDrafts: Boolean get() = repo.hasDrafts
+    private val seedFrom = seed.from
+
+    init { loadChoices(refresh = false) }
+
+    /** Asks the suite for the From menu (once per account unless [refresh]). */
+    fun loadChoices(refresh: Boolean = true) {
+        viewModelScope.launch {
+            _state.update { it.copy(choicesLoading = true) }
+            val ids = repo.identities.get(refresh)
+            val rules = FromRules.of(ids, repo.account())
+            _state.update { s ->
+                s.copy(choicesLoading = false, choicesError = if (ids == null) repo.identities.error else null, rules = rules,
+                    from = s.from ?: rules.own, choices = FromChoice.of(ids, repo.account(), s.from ?: seedFrom))
+            }
+        }
+    }
+
+    fun chooseFrom(address: String) { _state.update { it.copy(from = address.trim(), error = null) } }
+
+    /**
+     * A typed From: any address at the account's own domain or at a catch-all domain of its, or one the suite lists.
+     * Answers the refusal in the suite's words (its `rule`), or null when taken. Without the suite's list (an older
+     * suite, no connection) the address is taken and the suite judges it at sending.
+     */
+    fun useTyped(address: String): String? {
+        val a = MailRepository.addressOf(address)?.trim().orEmpty()
+        if (!FromRules.looksLikeAddress(a)) return "Type a whole address, like name@example.com."
+        val rules = _state.value.rules
+        if (rules.fromSuite && !rules.allows(a)) return rules.refusal(a)
+        chooseFrom(a)
+        return null
+    }
 
     fun addAttachments(files: List<OutboxAttachment>) {
         _state.update { s -> s.copy(attachments = s.attachments + files.filter { f -> s.attachments.none { it.uri == f.uri } }) }
@@ -320,12 +400,34 @@ class ComposeViewModel(private val repo: MailRepository, private val onQueued: (
             _state.update { it.copy(queuing = true, error = null) }
             runCatching {
                 repo.cache.outboxAdd(OutboxItem(to = recipients, cc = MailRepository.splitAddresses(cc), bcc = MailRepository.splitAddresses(bcc), subject = subject, text = text, inReplyTo = inReplyTo,
-                    attachments = s.attachments, driveIds = s.driveFiles.map { it.id }))
+                    from = s.from, attachments = s.attachments, driveIds = s.driveFiles.map { it.id }))
             }
-                .onSuccess { id -> onQueued(); _state.update { it.copy(queuing = false, queuedId = id) } }
+                .onSuccess { id ->
+                    onQueued()
+                    // the message is in the outbox with every field: the draft it was written as is no longer needed
+                    s.draftUid?.let { uid -> repo.live.launch { runCatching { repo.deleteDraft(uid) } } }
+                    _state.update { it.copy(queuing = false, queuedId = id) }
+                }
                 .onFailure { e -> _state.update { it.copy(queuing = false, error = e.userMessage()) } }
         }
     }
+
+    /** Saves the message to the Drafts folder with its From (over the draft saved before); the suite's sentence on a refusal. */
+    fun saveDraft(to: String, cc: String, bcc: String, subject: String, text: String, inReplyTo: String?, close: Boolean = false) {
+        val s = _state.value
+        if (s.savingDraft) return
+        viewModelScope.launch {
+            _state.update { it.copy(savingDraft = true, error = null) }
+            runCatching {
+                repo.saveDraft(hearth.android.core.api.DraftSaveRequest(uid = s.draftUid, to = MailRepository.splitAddresses(to), cc = MailRepository.splitAddresses(cc), bcc = MailRepository.splitAddresses(bcc),
+                    subject = subject, text = text, from = s.from, inReplyTo = inReplyTo))
+            }
+                .onSuccess { r -> _state.update { it.copy(savingDraft = false, draftUid = r.uid.takeIf { u -> u > 0 } ?: it.draftUid, notice = "Saved to ${r.mailbox ?: "Drafts"}", closeAfterSave = close) } }
+                .onFailure { e -> _state.update { it.copy(savingDraft = false, error = e.userMessage()) } }
+        }
+    }
+
+    fun clearNotice() { _state.update { it.copy(notice = null) } }
 
     companion object {
         const val ATTACHMENT_LIMIT_MB = 25L

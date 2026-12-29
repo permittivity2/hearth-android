@@ -15,6 +15,10 @@ import hearth.android.core.api.MailChanges
 import hearth.android.core.api.Progress
 import hearth.android.core.api.UploadPart
 import hearth.android.core.api.hasMailChanges
+import hearth.android.core.api.hasMailIdentities
+import hearth.android.core.api.hasDrafts
+import hearth.android.core.api.DraftSaveRequest
+import hearth.android.core.api.DraftSaveResult
 import hearth.android.core.api.hasSearch
 import hearth.android.core.api.mailSendTakesFiles
 import hearth.android.core.api.MailMessage
@@ -35,7 +39,28 @@ import java.io.OutputStream
  * Mail through the API's `mail-*` family (`docs/api.md`, "Mail"): the folders, pages of headers by UID, one message,
  * its attachments' bytes, send, move, flags, trash. The API opens the mailbox as the person over IMAP for each call.
  */
-class MailRepository(private val client: HearthClient, private val index: () -> AbilityIndex, val cache: MailCache = InMemoryMailCache(), val live: MailLive = MailLive()) {
+class MailRepository(
+    private val client: HearthClient,
+    private val index: () -> AbilityIndex,
+    val cache: MailCache = InMemoryMailCache(),
+    val live: MailLive = MailLive(),
+    /** The account's own address as the app knows it (the default From); null when not known. */
+    val account: () -> String? = { null },
+    book: IdentityBook? = null,
+) {
+    /** The From menu's list, asked once per account (the app hands the account's own book in, so it outlives a screen). */
+    val identities: IdentityBook = book ?: IdentityBook { if (index().hasMailIdentities) apiCall { client.api.mailIdentities() } else null }
+
+    /** The rules a reply's From is chosen by and a typed From is checked against. */
+    suspend fun fromRules(refresh: Boolean = false): FromRules = FromRules.of(identities.get(refresh), account())
+
+    /** Whether this suite keeps drafts over the API. */
+    val hasDrafts: Boolean get() = index().hasDrafts
+
+    /** Saves a draft (over [DraftSaveRequest.uid] when given): the answer's uid is the one to save over next. */
+    suspend fun saveDraft(request: DraftSaveRequest): DraftSaveResult = apiCall { client.api.mailDraftSave(request) }
+
+    suspend fun deleteDraft(uid: Long) { apiCall { client.api.mailDraftDelete(uid) } }
 
     /** The folders from the suite; the cache is refreshed with them. */
     suspend fun mailboxes(): List<Mailbox> = apiCall { client.api.mailboxes().items }.also { runCatching { cache.putMailboxes(it) } }

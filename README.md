@@ -50,6 +50,19 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   the box is greyed and says why ("Invites open in 12 days", "No invites left", "Invites are paused"); a refusal
   shows the suite's own sentence; the count is asked again after every send. A suite without the abilities shows
   no box. The stored ability index is refreshed from the suite once per start, so a suite's upgrade shows at once.
+- **Reply from the right address** (0.6.0, hearthd 0.117.0's `mail-identities`): a reply, a reply-all and a
+  forward start From the address the message was sent to when it is one of the account's -- its own address, any
+  address at its own domain `<local>.<bd>` (a masked address), an alias, any address at a catch-all domain of its
+  (To, then Cc, matched without regard to case); else the account's own address, as a new message does. Reply-all
+  leaves the account's own addresses out of Cc. The compose screen's **From** row opens a picker: the suite's list
+  (lazy, with a search box -- an account may have a thousand aliases), "Any address at <own domain>" starting a typed
+  address at that domain, and **Use another address** for one typed; an address that is none of the account's is
+  refused in words, and a refusal of the suite at sending shows its own sentence in the Outbox, whose row can be
+  opened again (Edit) to pick another From. The From belongs to that message only: kept with its outbox row (offline
+  too) and its draft (**Save** in the compose bar, "Save draft" on leaving; a draft in the Drafts folder opens with
+  "Go on writing", its From kept). A suite before 0.117.0 still gets the own address and the own domain.
+  The invite box reads 0.117.0's numbers: "Invites: unlimited" for an unlimited account (never 999), "Next invite in
+  N days" when the rolling window is used up.
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

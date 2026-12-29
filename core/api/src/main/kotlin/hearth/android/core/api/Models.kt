@@ -94,6 +94,9 @@ data class MailMessage(
     val text: String? = null,
     @SerialName("text_from") val textFrom: String? = null,
     val attachments: List<MailAttachment> = emptyList(),
+    /** Read when a suite's mail-read carries them (none does yet): the envelope's recipient, for the reply's From. */
+    @SerialName("delivered_to") val deliveredTo: String? = null,
+    @SerialName("original_to") val originalTo: String? = null,
 )
 
 @Serializable

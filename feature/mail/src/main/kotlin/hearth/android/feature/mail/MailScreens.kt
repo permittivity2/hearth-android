@@ -97,6 +97,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -423,8 +425,8 @@ fun MessageScreen(
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Mark unread") }, onClick = { menu = false; vm.markUnread() })
                             DropdownMenuItem(text = { Text("Archive") }, leadingIcon = { Icon(Icons.Default.Archive, null) }, onClick = { menu = false; vm.archive() })
-                            DropdownMenuItem(text = { Text("Reply all") }, onClick = { menu = false; onReply(ComposeSeed.reply(m, all = true)) })
-                            DropdownMenuItem(text = { Text("Forward") }, onClick = { menu = false; onReply(ComposeSeed.forward(m)) })
+                            DropdownMenuItem(text = { Text("Reply all") }, onClick = { menu = false; onReply(ComposeSeed.reply(m, all = true, rules = state.rules)) })
+                            DropdownMenuItem(text = { Text("Forward") }, onClick = { menu = false; onReply(ComposeSeed.forward(m, rules = state.rules)) })
                         }
                     }
                 },
@@ -433,10 +435,12 @@ fun MessageScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             state.message?.let { m ->
-                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    TextButton(onClick = { onReply(ComposeSeed.reply(m)) }) { Icon(Icons.AutoMirrored.Filled.Reply, null); Spacer(Modifier.width(6.dp)); Text("Reply") }
-                    TextButton(onClick = { onReply(ComposeSeed.reply(m, all = true)) }) { Icon(Icons.AutoMirrored.Filled.ReplyAll, null); Spacer(Modifier.width(6.dp)); Text("Reply all") }
-                    TextButton(onClick = { onReply(ComposeSeed.forward(m)) }) { Icon(Icons.Default.Forward, null); Spacer(Modifier.width(6.dp)); Text("Forward") }
+                if (state.isDraft) Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TextButton(onClick = { onReply(ComposeSeed.draft(m)) }, modifier = Modifier.testTag("edit-draft")) { Icon(Icons.Default.Edit, null); Spacer(Modifier.width(6.dp)); Text("Go on writing") }
+                } else Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TextButton(onClick = { onReply(ComposeSeed.reply(m, rules = state.rules)) }) { Icon(Icons.AutoMirrored.Filled.Reply, null); Spacer(Modifier.width(6.dp)); Text("Reply") }
+                    TextButton(onClick = { onReply(ComposeSeed.reply(m, all = true, rules = state.rules)) }) { Icon(Icons.AutoMirrored.Filled.ReplyAll, null); Spacer(Modifier.width(6.dp)); Text("Reply all") }
+                    TextButton(onClick = { onReply(ComposeSeed.forward(m, rules = state.rules)) }) { Icon(Icons.Default.Forward, null); Spacer(Modifier.width(6.dp)); Text("Forward") }
                 }
             }
         },
@@ -517,7 +521,7 @@ fun ComposeScreen(
     pickedDriveFile: DriveAttachment? = null,
     onPickedTaken: () -> Unit = {},
 ) {
-    val vm: ComposeViewModel = viewModel(factory = viewModelFactory { initializer { ComposeViewModel(repo, enqueueSend) } })
+    val vm: ComposeViewModel = viewModel(factory = viewModelFactory { initializer { ComposeViewModel(repo, enqueueSend, seed) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var attachMenu by remember { mutableStateOf(false) }
@@ -530,21 +534,29 @@ fun ComposeScreen(
     LaunchedEffect(pickedDriveFile) { pickedDriveFile?.let { vm.addDriveFile(it); onPickedTaken() } }
     var to by rememberSaveable { mutableStateOf(seed.to) }
     var cc by rememberSaveable { mutableStateOf(seed.cc) }
-    var bcc by rememberSaveable { mutableStateOf("") }
+    var bcc by rememberSaveable { mutableStateOf(seed.bcc) }
     var subject by rememberSaveable { mutableStateOf(seed.subject) }
     var text by rememberSaveable { mutableStateOf(seed.text) }
-    var showCc by rememberSaveable { mutableStateOf(seed.cc.isNotBlank()) }
+    var showCc by rememberSaveable { mutableStateOf(seed.cc.isNotBlank() || seed.bcc.isNotBlank()) }
     var confirmDiscard by remember { mutableStateOf(false) }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
     val dirty = to.isNotBlank() || subject.isNotBlank() || text.isNotBlank()
 
     LaunchedEffect(state.queuedId) { if (state.queuedId != null) onDone() }
+    LaunchedEffect(state.closeAfterSave) { if (state.closeAfterSave) onBack() }
+    LaunchedEffect(state.notice) { state.notice?.let { if (!state.closeAfterSave) snackbar.showSnackbar(it); vm.clearNotice() } }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (seed.inReplyTo != null) "Reply" else "New message") },
+                title = { Text(when { seed.draftUid != null -> "Draft"; seed.inReplyTo != null -> "Reply"; else -> "New message" }) },
                 navigationIcon = { IconButton(onClick = { if (dirty) confirmDiscard = true else onBack() }) { Icon(Icons.Default.Close, "Discard") } },
                 actions = {
+                    if (vm.keepsDrafts) {
+                        if (state.savingDraft) CircularProgressIndicator(Modifier.size(24.dp).padding(end = 8.dp), strokeWidth = 2.dp)
+                        else TextButton(onClick = { vm.saveDraft(to, cc, bcc, subject, text, seed.inReplyTo) }, enabled = dirty, modifier = Modifier.testTag("save-draft")) { Text("Save") }
+                    }
                     if (vm.takesAttachments) Box {
                         IconButton(onClick = { if (onPickDriveFile != null) attachMenu = true else picker.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("attach")) { Icon(Icons.Default.AttachFile, "Attach") }
                         DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
@@ -557,10 +569,17 @@ fun ComposeScreen(
                 },
             )
         },
+        snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
             state.error?.let { ErrorBanner(it) }
             Column(Modifier.padding(horizontal = 16.dp)) {
+                FromRow(state.from, onClick = { picking = true; vm.loadChoices(refresh = true) })
+                // the suite's reply identity (docs/mail.md) rewrites a reply written From the own address to the masked address it answers
+                val masked = seed.from
+                if (seed.inReplyTo != null && masked != null && state.from != null && !state.from.equals(masked, ignoreCase = true) && state.from.equals(state.rules.own, ignoreCase = true))
+                    Text("This reply answers mail that came to $masked: the suite sends such a reply from $masked even when your own address is picked here.",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp).testTag("from-note"))
                 OutlinedTextField(value = to, onValueChange = { to = it }, label = { Text("To") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                     trailingIcon = { if (!showCc) TextButton(onClick = { showCc = true }) { Text("Cc/Bcc") } })
                 if (showCc) {
@@ -579,6 +598,7 @@ fun ComposeScreen(
                         AssistChip(onClick = { vm.removeDriveFile(d.id) }, label = { Text(listOfNotNull(d.name, formatBytes(d.size).takeIf { it.isNotEmpty() }, "drive").joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = { Icon(Icons.Default.Folder, null, Modifier.size(16.dp)) }, trailingIcon = { Icon(Icons.Default.Close, "Remove", Modifier.size(16.dp)) })
                     }
+                    if (vm.keepsDrafts) Text("A saved draft keeps the text, not the attachments: attach when sending.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                 }
                 if (!vm.takesAttachments) Text("This suite's API sends plain text; attachments arrive with a later hearthd.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                 Text("Send puts the message in the outbox; it goes at once with a connection and waits for one without.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
@@ -586,7 +606,111 @@ fun ComposeScreen(
             }
         }
     }
-    if (confirmDiscard) ConfirmDialog("Discard this message?", "Nothing is kept: the API has no drafts yet.", "Discard", onConfirm = { confirmDiscard = false; onBack() }, onDismiss = { confirmDiscard = false }, destructive = true)
+    if (picking) FromPicker(
+        current = state.from, choices = state.choices, loading = state.choicesLoading, error = state.choicesError, rule = state.rules.rule?.takeIf { it.length <= 240 },
+        onPick = { vm.chooseFrom(it); picking = false }, onType = { a -> vm.useTyped(a).also { if (it == null) picking = false } },
+        onRetry = { vm.loadChoices(refresh = true) }, onDismiss = { picking = false },
+    )
+    if (confirmDiscard) {
+        if (vm.keepsDrafts) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Keep this message?") },
+            text = { Text("Save it to Drafts with its From, or discard it.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; vm.saveDraft(to, cc, bcc, subject, text, seed.inReplyTo, close = true) }, modifier = Modifier.testTag("discard-save")) { Text("Save draft") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false; onBack() }) { Text("Discard", color = MaterialTheme.colorScheme.error) } },
+        )
+        else ConfirmDialog("Discard this message?", "Nothing is kept: this suite's API has no drafts.", "Discard", onConfirm = { confirmDiscard = false; onBack() }, onDismiss = { confirmDiscard = false }, destructive = true)
+    }
+}
+
+/** The From row of the compose screen: the address the message leaves from; a tap opens the picker. */
+@Composable
+fun FromRow(from: String?, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp).testTag("from-row").semantics { contentDescription = "From ${from ?: "your address"}" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("From", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(56.dp))
+        Text(from ?: "your address", style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).testTag("from-value"))
+        Icon(androidx.compose.material.icons.Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/**
+ * The From picker: a full-screen list of the suite's addresses (lazy, filtered by a search box: an account may have
+ * a thousand and more), and "Use another address" for one typed -- any address at the account's own domain (a masked
+ * address made up on the spot), at a catch-all domain of its, or one listed. A pattern row starts the typed address
+ * at its domain. A refusal shows in the suite's own words.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FromPicker(
+    current: String?, choices: List<FromChoice>, loading: Boolean, error: String?, rule: String?,
+    onPick: (String) -> Unit, onType: (String) -> String?, onRetry: () -> Unit, onDismiss: () -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    // a pattern row starts the field at its domain with the cursor in front: the person types the name part
+    var typedValue by rememberSaveable(stateSaver = androidx.compose.ui.text.input.TextFieldValue.Saver) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("")) }
+    val typed = typedValue.text
+    var refusal by remember { mutableStateOf<String?>(null) }
+    val typedFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var focusTyped by remember { mutableStateOf(false) }
+    LaunchedEffect(focusTyped) { if (focusTyped) { runCatching { typedFocus.requestFocus() }; focusTyped = false } }
+    val shown = remember(choices, query) { choices.filter { it.matches(query) } }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        androidx.compose.material3.Surface(Modifier.fillMaxSize().testTag("from-picker")) {
+            Column(Modifier.fillMaxSize().imePadding()) {
+                TopAppBar(title = { Text("Send from") }, navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close") } })
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    Text("Use another address", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = typedValue, onValueChange = { typedValue = it; refusal = null }, singleLine = true,
+                            placeholder = { Text("name@your-domain") },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { refusal = onType(typed) }),
+                            modifier = Modifier.weight(1f).focusRequester(typedFocus).testTag("from-typed"),
+                        )
+                        Button(onClick = { refusal = onType(typed) }, enabled = typed.isNotBlank(), modifier = Modifier.testTag("from-use")) { Text("Use") }
+                    }
+                    refusal?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 8, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp).testTag("from-refusal")) }
+                    if (choices.size > 8 || query.isNotEmpty()) OutlinedTextField(
+                        value = query, onValueChange = { query = it }, singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) },
+                        placeholder = { Text("Search ${choices.size} addresses") }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp).testTag("from-search"),
+                    )
+                    when {
+                        loading && choices.size <= 2 -> Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Asking the suite for your addresses", style = MaterialTheme.typography.bodySmall) }
+                        error != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Your other addresses could not be listed: $error", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            TextButton(onClick = onRetry) { Text("Retry") }
+                        }
+                        query.isNotEmpty() -> Text("${shown.size} of ${choices.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("from-list")) {
+                    items(shown, key = { (it.address ?: ("*@" + it.domain)).lowercase() }) { c ->
+                        val chosen = c.address != null && c.address.equals(current, ignoreCase = true)
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                if (c.address != null) onPick(c.address) else { typedValue = androidx.compose.ui.text.input.TextFieldValue("@" + c.domain, androidx.compose.ui.text.TextRange(0)); refusal = null; focusTyped = true }
+                            }.padding(horizontal = 16.dp, vertical = 10.dp).testTag("from-choice"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(c.label, style = MaterialTheme.typography.bodyLarge, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                c.note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            }
+                            if (chosen) Icon(Icons.Default.Check, "Chosen", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    if (rule != null) item {
+                        Text(rule.replaceFirstChar { it.uppercase() } + ".", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(16.dp))
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** A picked document as the outbox keeps it: its display name, type and size from the resolver. */
@@ -608,7 +732,7 @@ fun describeAttachment(resolver: android.content.ContentResolver, uri: Uri): Out
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OutboxScreen(repo: MailRepository, onBack: () -> Unit, enqueueSend: () -> Unit) {
+fun OutboxScreen(repo: MailRepository, onBack: () -> Unit, enqueueSend: () -> Unit, onEdit: ((ComposeSeed) -> Unit)? = null) {
     val vm: OutboxViewModel = viewModel(factory = viewModelFactory { initializer { OutboxViewModel(repo, enqueueSend) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -624,7 +748,11 @@ fun OutboxScreen(repo: MailRepository, onBack: () -> Unit, enqueueSend: () -> Un
         Column(Modifier.padding(padding).fillMaxSize()) {
             if (state.items.isEmpty()) EmptyState("The outbox is empty", detail = "Messages you send wait here until they have gone; a failed one stays with the server's words.", icon = Icons.Default.Outbox)
             else LazyColumn(Modifier.fillMaxSize().testTag("outbox-list")) {
-                items(state.items, key = { it.id }) { item -> OutboxRow(item, onRetry = { vm.retry(item) }, onDiscard = { discarding = item }) }
+                items(state.items, key = { it.id }) { item ->
+                    OutboxRow(item, onRetry = { vm.retry(item) }, onDiscard = { discarding = item },
+                        // a refused message without files of the phone opens again to fix (its From, say); the row goes
+                        onEdit = if (onEdit != null && item.isFailed && item.attachments.isEmpty()) { { vm.discard(item); onEdit(ComposeSeed.outbox(item)) } } else null)
+                }
             }
         }
     }
@@ -632,7 +760,7 @@ fun OutboxScreen(repo: MailRepository, onBack: () -> Unit, enqueueSend: () -> Un
 }
 
 @Composable
-private fun OutboxRow(item: OutboxItem, onRetry: () -> Unit, onDiscard: () -> Unit) {
+private fun OutboxRow(item: OutboxItem, onRetry: () -> Unit, onDiscard: () -> Unit, onEdit: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -644,6 +772,7 @@ private fun OutboxRow(item: OutboxItem, onRetry: () -> Unit, onDiscard: () -> Un
             Column(Modifier.weight(1f)) {
                 Text(item.subject.ifBlank { "(no subject)" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("To ${item.to.joinToString(", ")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                item.from?.let { Text("From $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 val line = when {
                     item.isSent -> "Sent" + (item.savedTo?.let { ", a copy in $it" } ?: "") + " · ${formatStamp(item.lastTriedAt?.let { java.time.Instant.ofEpochMilli(it).toString() })}"
                     item.isFailed -> item.error ?: "failed"
@@ -651,8 +780,10 @@ private fun OutboxRow(item: OutboxItem, onRetry: () -> Unit, onDiscard: () -> Un
                     item.error != null -> "Waiting for a connection (${item.error})"
                     else -> "Waiting to send" + (if (item.attachments.isNotEmpty() || item.driveIds.isNotEmpty()) ", ${item.attachments.size + item.driveIds.size} attachment(s)" else "")
                 }
-                Text(line, style = MaterialTheme.typography.labelSmall, color = if (item.isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3)
+                Text(line, style = MaterialTheme.typography.labelSmall, color = if (item.isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 6, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("outbox-line"))
             }
+            if (onEdit != null) IconButton(onClick = onEdit, modifier = Modifier.testTag("outbox-edit")) { Icon(Icons.Default.Edit, "Edit") }
             if (item.isFailed) IconButton(onClick = onRetry) { Icon(Icons.Default.Replay, "Retry") }
             if (!item.isSent) IconButton(onClick = onDiscard) { Icon(Icons.Default.Delete, "Discard", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
