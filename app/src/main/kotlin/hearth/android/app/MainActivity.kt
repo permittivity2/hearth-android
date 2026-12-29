@@ -97,6 +97,11 @@ class MainActivity : FragmentActivity() {
     private fun takeOpen(intent: Intent?) {
         val graph = HearthApp.graph(this)
         if (intent?.action == ACTION_OPEN_ACCOUNT) { intent.getStringExtra(EXTRA_OPEN_ACCOUNT)?.let { graph.switchTo(it) }; return }
+        // a tapped event reminder: its account comes to the screen, the home screen follows CalendarLinks to the event
+        hearth.android.feature.calendar.CalendarLinks.of(intent)?.let { e ->
+            if (graph.account(e.baseDomain) != null) { graph.switchTo(e.baseDomain); hearth.android.feature.calendar.CalendarLinks.pending.value = e }
+            return
+        }
         if (intent?.action != ACTION_OPEN_MESSAGE) return
         val account = intent.getStringExtra(EXTRA_OPEN_ACCOUNT)?.takeIf { graph.account(it) != null } ?: graph.active.value?.baseDomain ?: return
         val mailbox = intent.getStringExtra(EXTRA_OPEN_MAILBOX) ?: return

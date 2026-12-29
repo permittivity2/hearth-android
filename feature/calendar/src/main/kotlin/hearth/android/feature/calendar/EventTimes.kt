@@ -88,8 +88,11 @@ object EventTimes {
         null -> null
     }
 
-    /** The key that names this occurrence for "this event only": its own, or the first's. */
-    fun occurrenceKey(row: EventRow): String? = row.recurrenceId ?: if (row.recurring) firstKey(row) else null
+    /**
+     * The key that names this occurrence for "this event only": the suite's own `occurrence_key` (hearthd 0.120.0 gives
+     * every occurrence one, the first too), else its `recurrence_id`, else -- an older suite -- the first's made from its start.
+     */
+    fun occurrenceKey(row: EventRow): String? = row.recurrenceId ?: row.occurrenceKey?.takeIf { row.recurring } ?: if (row.recurring) firstKey(row) else null
 
     /** A date-time on the phone as the API takes it, with the phone's offset (the suite honours it). */
     fun apiTime(date: LocalDate, time: LocalTime, zone: ZoneId): String = ZonedDateTime.of(date, time, zone).toOffsetDateTime().withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)

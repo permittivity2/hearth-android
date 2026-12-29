@@ -74,7 +74,17 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   account's queue until the suite takes it (`PimSyncWorker`, with the network); a refusal keeps the suite's sentence with
   Retry (Keep mine for "changed elsewhere") and Discard. The suite's search opens calendar and contacts hits in the app.
   A phone shows five tabs and More (Search, Chat, Settings) once the suite offers more than six; a tablet a rail with all.
-  Not built: reminders (the API carries no alarms).
+- **0.8.0** (hearthd 0.119.0-0.120.0): a reply starts From the suite's `reply_from` and a From picked in the menu goes as
+  `from_chosen` (the suite keeps it); the tabs move by a long press (Search, Mail, Chat, Calendar, Drive, Contacts, Notes,
+  Settings by default; kept per account; Mail is where the app opens); Settings has Identities (every From line, paged,
+  edit/new/delete, the default kept), Blocked addresses (with why; block, unblock, search) and AI approvals (agree to the
+  notice read, withdraw); Search has "Use AI" when the search's notice is agreed, with the answer and its sources; a
+  mail's web addresses are links: the suite's click-to-block link opens a sheet in the app (block-address), "Add this to
+  your calendar" the event form filled from the mail, another page of the account's own suite an in-app page, the rest
+  the browser. Calendar: guests to any address with their answers, reminders with notifications on the phone,
+  invitations received with Yes/Maybe/No, calendars renamed/recoloured/deleted, an event moved. Contacts: photos (shown,
+  set from the phone, removed), the trash emptied or one card deleted for good, and "Import from this phone": those
+  contacts stay on this phone only, in a table of their own, never sent to the server.
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

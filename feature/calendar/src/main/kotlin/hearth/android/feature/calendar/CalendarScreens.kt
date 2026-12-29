@@ -36,6 +36,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.MailOutline
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -48,6 +52,11 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -112,7 +121,7 @@ fun calendarColor(hex: String?): Color = runCatching { Color(android.graphics.Co
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CalendarScreen(repo: CalendarRepository, onOpen: (EventRow) -> Unit, onNew: (LocalDate) -> Unit, invites: (@Composable () -> Unit)? = null) {
+fun CalendarScreen(repo: CalendarRepository, onOpen: (EventRow) -> Unit, onNew: (LocalDate) -> Unit, invites: (@Composable () -> Unit)? = null, onInvitations: (() -> Unit)? = null) {
     val vm: CalendarViewModel = viewModel(factory = viewModelFactory { initializer { CalendarViewModel(repo) } })
     val state by vm.state.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf(false) }
@@ -124,11 +133,20 @@ fun CalendarScreen(repo: CalendarRepository, onOpen: (EventRow) -> Unit, onNew: 
         topBar = {
             TopAppBar(title = { Text(title(state), maxLines = 1, overflow = TextOverflow.Ellipsis) }, actions = {
                 invites?.invoke()
+                // the bar keeps its room: the button shows while invitations wait; the view menu always has "Invitations"
+                if (onInvitations != null && vm.index.hasInvitations && state.invitationsWaiting > 0) IconButton(onClick = onInvitations, modifier = Modifier.testTag("invitations-button")) {
+                    BadgedBox(badge = { if (state.invitationsWaiting > 0) Badge { Text(state.invitationsWaiting.toString()) } }) { Icon(Icons.Default.MailOutline, "Invitations") }
+                }
                 IconButton(onClick = { vm.today() }) { Icon(Icons.Default.Today, "Today") }
                 Box {
                     IconButton(onClick = { modeMenu = true }) { Icon(Icons.Default.CalendarMonth, "View: ${modeWord(state.mode)}") }
                     DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
                         CalendarMode.entries.forEach { m -> DropdownMenuItem(text = { Text(modeWord(m)) }, onClick = { modeMenu = false; vm.setMode(m) }, trailingIcon = { if (m == state.mode) Icon(Icons.Default.Check, null) }) }
+                        if (onInvitations != null && vm.index.hasInvitations) {
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text(if (state.invitationsWaiting > 0) "Invitations (${state.invitationsWaiting})" else "Invitations") }, onClick = { modeMenu = false; onInvitations() },
+                                leadingIcon = { Icon(Icons.Default.MailOutline, null) }, modifier = Modifier.testTag("menu-invitations"))
+                        }
                     }
                 }
                 IconButton(onClick = { picking = true }) { Icon(Icons.Default.Tune, "Calendars") }
@@ -151,6 +169,7 @@ fun CalendarScreen(repo: CalendarRepository, onOpen: (EventRow) -> Unit, onNew: 
             CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing, failed = state.error?.takeIf { state.fetchedAt != null })
             state.error?.takeIf { state.fetchedAt == null }?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
             EventsPendingBanner(state.pending, onRetry = { op, force -> vm.retry(op, force) }, onDiscard = { vm.discard(it) })
+            state.notice?.let { NoticeLine(it, onDismiss = { vm.clearNotice() }) }
             Box(Modifier.fillMaxSize()) {
                 when (state.mode) {
                     CalendarMode.MONTH -> if (wide) Row(Modifier.fillMaxSize()) {
@@ -169,7 +188,18 @@ fun CalendarScreen(repo: CalendarRepository, onOpen: (EventRow) -> Unit, onNew: 
             }
         }
     }
-    if (picking) CalendarsDialog(state.calendars, state.hidden, onToggle = { slug, hide -> vm.setHidden(slug, hide) }, onDismiss = { picking = false })
+    if (picking) CalendarsDialog(state.calendars, state.hidden, onToggle = { slug, hide -> vm.setHidden(slug, hide) }, onDismiss = { picking = false },
+        canChange = vm.index.canChangeCalendars, canRemove = vm.index.canRemoveCalendars, canMake = vm.index.canMakeCalendars,
+        busy = state.calendarBusy, error = state.calendarError, onClearError = { vm.clearCalendarError() },
+        onChange = { slug, name, color -> vm.changeCalendar(slug, name, color) }, onRemove = { vm.removeCalendar(it) }, onMake = { name, color -> vm.makeCalendar(name, color) })
+}
+
+@Composable
+internal fun NoticeLine(text: String, onDismiss: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(start = 16.dp, end = 4.dp).testTag("calendar-notice"), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).padding(vertical = 6.dp), color = MaterialTheme.colorScheme.onSecondaryContainer)
+        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Dismiss") }
+    }
 }
 
 private fun modeWord(m: CalendarMode) = when (m) { CalendarMode.MONTH -> "Month"; CalendarMode.WEEK -> "Week"; CalendarMode.DAY -> "Day"; CalendarMode.AGENDA -> "Agenda" }
@@ -313,22 +343,78 @@ private fun Chip(sh: Shown, onOpen: (EventRow) -> Unit) {
         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(3.dp)).background(calendarColor(sh.row.color)).clickable { onOpen(sh.row) }.padding(horizontal = 3.dp))
 }
 
+/** The colours offered for a calendar (the suite takes any #RRGGBB). */
+val CALENDAR_COLOURS = listOf("#2F6DB5", "#2E8B57", "#C0392B", "#D35400", "#8E44AD", "#16A085", "#B7950B", "#4A5D6E", "#E91E63", "#795548")
+
 @Composable
-private fun CalendarsDialog(calendars: List<CalendarInfo>, hidden: Set<String>, onToggle: (String, Boolean) -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Calendars shown") }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }, text = {
-        Column {
+private fun CalendarsDialog(calendars: List<CalendarInfo>, hidden: Set<String>, onToggle: (String, Boolean) -> Unit, onDismiss: () -> Unit,
+                            canChange: Boolean = false, canRemove: Boolean = false, canMake: Boolean = false, busy: Boolean = false, error: String? = null, onClearError: () -> Unit = {},
+                            onChange: (String, String?, String?) -> Unit = { _, _, _ -> }, onRemove: (String) -> Unit = {}, onMake: (String, String?) -> Unit = { _, _ -> }) {
+    var editing by remember { mutableStateOf<CalendarInfo?>(null) }
+    var making by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Calendars") }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = { if (canMake) TextButton(onClick = { onClearError(); making = true }, modifier = Modifier.testTag("calendar-new")) { Text("New calendar") } }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             if (calendars.isEmpty()) Text("No calendar yet: the first event you add makes one.")
             calendars.forEach { c ->
-                Row(Modifier.fillMaxWidth().clickable { onToggle(c.slug, c.slug !in hidden) }, verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { onToggle(c.slug, c.slug !in hidden) }.testTag("calendar-row-${c.slug}"), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = c.slug !in hidden, onCheckedChange = { onToggle(c.slug, !it) })
                     Box(Modifier.size(12.dp).clip(CircleShape).background(calendarColor(c.color)))
                     Spacer(Modifier.width(8.dp))
-                    Text(c.name.ifBlank { c.slug })
+                    Text(c.name.ifBlank { c.slug }, modifier = Modifier.weight(1f))
+                    if (canChange || canRemove) IconButton(onClick = { onClearError(); editing = c }, modifier = Modifier.testTag("calendar-edit-${c.slug}")) { Icon(Icons.Default.Edit, "Edit ${c.name}") }
                 }
             }
+            if (busy) CircularProgressIndicator(Modifier.padding(8.dp).size(20.dp))
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp).testTag("calendar-error")) }
             Text("Shown or not on this phone only.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         }
     })
+    editing?.let { c ->
+        CalendarEditDialog(c, canChange = canChange, canRemove = canRemove, only = calendars.size < 2, onSave = { name, color -> editing = null; onChange(c.slug, name, color) },
+            onRemove = { editing = null; onRemove(c.slug) }, onDismiss = { editing = null })
+    }
+    if (making) CalendarEditDialog(null, canChange = true, canRemove = false, only = false, onSave = { name, color -> making = false; onMake(name ?: "", color) }, onRemove = {}, onDismiss = { making = false })
+}
+
+/** A calendar's name and colour ([c] null: a new calendar); Delete asks once more, saying every event goes for good. */
+@Composable
+private fun CalendarEditDialog(c: CalendarInfo?, canChange: Boolean, canRemove: Boolean, only: Boolean, onSave: (String?, String?) -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(c?.name ?: "") }
+    var color by remember { mutableStateOf(c?.color?.uppercase() ?: CALENDAR_COLOURS.first()) }
+    var confirm by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (c == null) "New calendar" else "Edit calendar") },
+        confirmButton = { if (canChange) TextButton(enabled = name.isNotBlank(), onClick = { onSave(name.trim().takeIf { it != c?.name }, color.takeIf { !it.equals(c?.color, true) }) }, modifier = Modifier.testTag("calendar-save")) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }, text = {
+        Column {
+            if (canChange) {
+                OutlinedTextField(value = name, onValueChange = { name = it.take(100) }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("calendar-name"))
+                Spacer(Modifier.height(8.dp))
+                Text("Colour", style = MaterialTheme.typography.labelMedium)
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CALENDAR_COLOURS.take(5).forEach { hex -> Swatch(hex, color.equals(hex, true)) { color = hex } }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CALENDAR_COLOURS.drop(5).forEach { hex -> Swatch(hex, color.equals(hex, true)) { color = hex } }
+                }
+            }
+            if (c != null && canRemove) {
+                Spacer(Modifier.height(12.dp))
+                if (only) Text("This is your only calendar: make another one before deleting it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else TextButton(onClick = { confirm = true }, modifier = Modifier.testTag("calendar-delete")) { Text("Delete this calendar", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    })
+    if (confirm && c != null) ConfirmDialog("Delete \u201c${c.name.ifBlank { c.slug }}\u201d?",
+        "Every event in it goes too, for good, on every device: the suite keeps no trash of calendars. Guests of your own invitations in it are told the events are cancelled.",
+        "Delete", onConfirm = { confirm = false; onRemove() }, onDismiss = { confirm = false }, destructive = true)
+}
+
+@Composable
+private fun Swatch(hex: String, selected: Boolean, onPick: () -> Unit) {
+    Box(Modifier.size(30.dp).clip(CircleShape).background(calendarColor(hex)).clickable(onClick = onPick).testTag("swatch-$hex"), contentAlignment = Alignment.Center) {
+        if (selected) Icon(Icons.Default.Check, "Chosen", tint = Color.White, modifier = Modifier.size(18.dp))
+    }
 }
 
 @Composable
@@ -389,6 +475,9 @@ fun EventScreen(repo: CalendarRepository, calendar: String, file: String, recurr
                     if (r.recurring) DetailLine(Icons.Default.EventRepeat, repeatWords(r.repeat, r.rrule), if (r.changed) "This occurrence was changed on its own" else null)
                     r.location?.takeIf { it.isNotBlank() }?.let { loc -> DetailLine(Icons.Default.Place, loc, null, onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(loc))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }) }
                     r.description?.takeIf { it.isNotBlank() }?.let { DetailLine(Icons.AutoMirrored.Filled.Notes, it, null) }
+                    r.alarms?.takeIf { it.isNotEmpty() }?.let { al -> DetailLine(Icons.Default.Alarm, al.joinToString(", ") { Guests.alarmWords(it) }, if (al.any { it.action == Alarm.DISPLAY }) "A notification on this phone" else null) }
+                    if (vm.index.hasEventGuests) GuestsBlock(r, vm.me, state.busy, onAnswer = { vm.answer(it) }, onInviteAgain = { vm.inviteAgain() })
+                    state.message?.let { NoticeLine(it, onDismiss = { vm.clearMessage() }) }
                     if (r.isLocal) Text("Waiting to be sent to the suite.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -399,6 +488,44 @@ fun EventScreen(repo: CalendarRepository, calendar: String, file: String, recurr
     if (askDelete && r != null) {
         if (r.recurring) ScopeDialog("Delete which events?", oneLabel = "This event only", allLabel = "All events in the series", onOne = { askDelete = false; vm.delete(Scope.ONE) }, onAll = { askDelete = false; vm.delete(Scope.ALL) }, onDismiss = { askDelete = false }, destructive = true)
         else ConfirmDialog("Delete the event?", "“${r.title}” goes from the calendar, on every device.", "Delete", onConfirm = { askDelete = false; vm.delete(Scope.ALL) }, onDismiss = { askDelete = false }, destructive = true)
+    }
+}
+
+/** The organizer and the guests with their answers; the account's own answer when it is a guest; "Send the invitation again" for the organizer. */
+@Composable
+private fun GuestsBlock(r: EventRow, me: String?, busy: Boolean, onAnswer: (String) -> Unit, onInviteAgain: () -> Unit) {
+    if (r.attendees.isEmpty() && r.organizer == null) return
+    val guest = Guests.isGuest(r, me)
+    if (r.organizer != null && (!r.isOrganizer || r.attendees.isNotEmpty())) DetailLine(Icons.Default.Person, Guests.label(r.organizer) ?: "", if (r.isOrganizer) "Organizer (you)" else "Organizer")
+    if (r.attendees.isNotEmpty()) {
+        val going = r.attendees.count { it.rsvpStatus == Attendee.ACCEPTED }
+        DetailLine(Icons.Default.Group, "${r.attendees.size} guest${if (r.attendees.size == 1) "" else "s"}", "$going going")
+        Column(Modifier.padding(start = 40.dp).testTag("guest-list")) {
+            r.attendees.forEach { a ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(Guests.label(a), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Guests.answerWords(a.rsvpStatus) + if (a.role == Attendee.OPTIONAL) " · optional" else "", style = MaterialTheme.typography.bodySmall,
+                        color = when (a.rsvpStatus) { Attendee.ACCEPTED -> MaterialTheme.colorScheme.primary; Attendee.DECLINED -> MaterialTheme.colorScheme.error; else -> MaterialTheme.colorScheme.onSurfaceVariant })
+                }
+            }
+        }
+    }
+    if (r.isLocal) return
+    if (guest) {
+        val mine = Guests.myAttendee(r, me)
+        Text("Going? (as ${mine?.email})", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("guest-answer")) {
+            listOf(Attendee.ACCEPTED to "Yes", Attendee.TENTATIVE to "Maybe", Attendee.DECLINED to "No").forEach { (st, w) ->
+                FilterChip(selected = mine?.rsvpStatus == st, onClick = { if (!busy) onAnswer(st) }, label = { Text(w) }, modifier = Modifier.testTag("answer-$st"))
+            }
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp))
+        }
+        if (r.recurring) Text("The answer is for every event of the series.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else if (r.isOrganizer && r.attendees.isNotEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+            OutlinedButton(onClick = onInviteAgain, enabled = !busy, modifier = Modifier.testTag("invite-again")) { Icon(Icons.Default.MailOutline, null); Spacer(Modifier.width(8.dp)); Text("Send the invitation again") }
+            if (busy) { Spacer(Modifier.width(8.dp)); CircularProgressIndicator(Modifier.size(20.dp)) }
+        }
     }
 }
 
@@ -432,8 +559,8 @@ private fun ScopeDialog(title: String, oneLabel: String = "This event only", all
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EventEditScreen(repo: CalendarRepository, calendar: String?, file: String?, recurrenceId: String?, scope: Scope, day: LocalDate?, onDone: () -> Unit) {
-    val vm: EventEditViewModel = viewModel(key = "event-edit/$calendar/$file/$recurrenceId/$scope/$day", factory = viewModelFactory { initializer { EventEditViewModel(repo, calendar, file, recurrenceId, scope, day) } })
+fun EventEditScreen(repo: CalendarRepository, calendar: String?, file: String?, recurrenceId: String?, scope: Scope, day: LocalDate?, onDone: () -> Unit, title: String? = null, notes: String? = null) {
+    val vm: EventEditViewModel = viewModel(key = "event-edit/$calendar/$file/$recurrenceId/$scope/$day/${title.hashCode()}", factory = viewModelFactory { initializer { EventEditViewModel(repo, calendar, file, recurrenceId, scope, day, title = title, notes = notes) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(state.saved) { if (state.saved) onDone() }
@@ -461,13 +588,80 @@ fun EventEditScreen(repo: CalendarRepository, calendar: String?, file: String?, 
                 Text("Times are this phone's (${ZoneId.systemDefault().id}).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 if (vm.showsRepeat) Picker("Repeats", f.repeat, listOf("none" to "Never", "daily" to "Every day", "weekly" to "Every week", "monthly" to "Every month", "yearly" to "Every year") + if (f.repeat == "custom") listOf("custom" to "A rule of its own (kept)") else emptyList(), "repeat") { v -> vm.edit { it.copy(repeat = v) } }
-                if (vm.isNew && state.calendars.size > 1) Picker("Calendar", f.calendar ?: "", state.calendars.map { it.slug to it.name.ifBlank { it.slug } }, "calendar") { v -> vm.edit { it.copy(calendar = v) } }
+                if (vm.movesCalendar && state.calendars.size > 1) Picker("Calendar", f.calendar ?: "", state.calendars.map { it.slug to it.name.ifBlank { it.slug } }, "calendar") { v -> vm.edit { it.copy(calendar = v) } }
+                if (!vm.isNew && scope == Scope.ONE && state.row?.recurring == true && state.calendars.size > 1 && repo.index.canChangeCalendars)
+                    Text("One occurrence cannot move to another calendar: edit All events in the series to move it.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(value = f.location, onValueChange = { v -> vm.edit { it.copy(location = v) } }, label = { Text("Where") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("field-location"))
                 OutlinedTextField(value = f.description, onValueChange = { v -> vm.edit { it.copy(description = v) } }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth().height(140.dp).testTag("field-description"))
+                if (vm.showsAlarms) AlarmsEditor(f.alarms, onAdd = { vm.addAlarm(it) }, onRemove = { vm.removeAlarm(it) }, onAction = { i, a -> vm.setAlarmAction(i, a) })
+                if (vm.showsGuests) GuestsEditor(f.guests, vm.editsGuests, state.guestError, organizer = state.row?.organizer, onAdd = { vm.addGuest(it) }, onRemove = { vm.removeGuest(it) }, onRole = { vm.toggleRole(it) })
+                else if (!vm.isNew && scope == Scope.ONE && repo.index.hasEventGuests && f.guests.isNotEmpty())
+                    Text("The guests are the series': change them under All events in the series.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                 if (!vm.isNew && scope == Scope.ALL && state.row?.recurring == true) Text("A new start or repeat for the whole series puts every occurrence back where the rule says (occurrences changed or deleted one by one are lost).",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                 Spacer(Modifier.height(80.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun AlarmsEditor(alarms: List<Alarm>, onAdd: (Int) -> Unit, onRemove: (Int) -> Unit, onAction: (Int, String) -> Unit) {
+    var adding by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp).testTag("alarms")) {
+        Text("Reminders", style = MaterialTheme.typography.titleSmall)
+        if (alarms.isEmpty()) Text("None", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        alarms.forEachIndexed { i, a ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Alarm, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                Text(Guests.alarmWords(a.copy(action = Alarm.DISPLAY)), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                if (a.isPlain) {
+                    FilterChip(selected = a.action == Alarm.DISPLAY, onClick = { onAction(i, Alarm.DISPLAY) }, label = { Text("Notify") }, modifier = Modifier.testTag("alarm-$i-display"))
+                    Spacer(Modifier.width(4.dp))
+                    FilterChip(selected = a.action == Alarm.EMAIL, onClick = { onAction(i, Alarm.EMAIL) }, label = { Text("Email") }, modifier = Modifier.testTag("alarm-$i-email"))
+                }
+                IconButton(onClick = { onRemove(i) }, modifier = Modifier.testTag("alarm-$i-remove")) { Icon(Icons.Default.Close, "Remove the reminder") }
+            }
+        }
+        Box {
+            TextButton(onClick = { adding = true }, modifier = Modifier.testTag("alarm-add")) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Add a reminder") }
+            DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
+                Guests.ALARM_CHOICES.forEach { m -> DropdownMenuItem(text = { Text(Guests.alarmWords(Alarm(m))) }, onClick = { adding = false; onAdd(m) }, modifier = Modifier.testTag("alarm-choice-$m")) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestsEditor(guests: List<Attendee>, editable: Boolean, error: String?, organizer: Person?, onAdd: (String) -> Boolean, onRemove: (String) -> Unit, onRole: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp).testTag("guests")) {
+        Text("Guests", style = MaterialTheme.typography.titleSmall)
+        if (!editable) Text("Only the organizer${Guests.label(organizer)?.let { " ($it)" } ?: ""} changes the guests.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        guests.forEach { g ->
+            Row(Modifier.fillMaxWidth().testTag("guest-${g.email}"), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(Guests.label(g), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Guests.answerWords(g.rsvpStatus), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (editable) {
+                    FilterChip(selected = g.role == Attendee.OPTIONAL, onClick = { onRole(g.email) }, label = { Text("Optional") }, modifier = Modifier.testTag("guest-role-${g.email}"))
+                    IconButton(onClick = { onRemove(g.email) }) { Icon(Icons.Default.Close, "Remove ${g.email}") }
+                } else if (g.role == Attendee.OPTIONAL) Text("optional", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (editable) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Add a guest's email") }, singleLine = true, isError = error != null,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (onAdd(text)) text = "" }),
+                    modifier = Modifier.weight(1f).testTag("guest-field"))
+                IconButton(onClick = { if (onAdd(text)) text = "" }, modifier = Modifier.testTag("guest-add")) { Icon(Icons.Default.Add, "Add the guest") }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            if (guests.isNotEmpty()) Text("Saving mails the invitation (or what changed) from your address to every guest; anyone with an email address can be a guest.",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -499,4 +693,59 @@ private fun pickDate(context: android.content.Context, d: LocalDate, onPick: (Lo
 
 private fun pickTime(context: android.content.Context, t: LocalTime, onPick: (LocalTime) -> Unit) {
     TimePickerDialog(context, { _, h, m -> onPick(LocalTime.of(h, m)) }, t.hour, t.minute, DateFormat.is24HourFormat(context)).show()
+}
+
+// ---- invitations received -----------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InvitationsScreen(repo: CalendarRepository, onBack: () -> Unit, onOpen: (String, String) -> Unit) {
+    val vm: InvitationsViewModel = viewModel(key = "calendar-invitations", factory = viewModelFactory { initializer { InvitationsViewModel(repo) } })
+    val state by vm.state.collectAsStateWithLifecycle()
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Invitations") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+            actions = { IconButton(onClick = { vm.load() }) { Icon(Icons.Default.Refresh, "Refresh") } })
+    }) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !state.all, onClick = { vm.load(false) }, label = { Text("Waiting") }, modifier = Modifier.testTag("invitations-new"))
+                FilterChip(selected = state.all, onClick = { vm.load(true) }, label = { Text("All") }, modifier = Modifier.testTag("invitations-all"))
+            }
+            state.message?.let { NoticeLine(it, onDismiss = { vm.clearMessage() }) }
+            state.error?.let { ErrorBanner(it, onRetry = { vm.load() }) }
+            when {
+                state.loading && state.items.isEmpty() -> LoadingBox()
+                state.items.isEmpty() -> EmptyState(if (state.all) "No invitations" else "No invitations waiting", detail = "Invitations from people of your suite show here.", icon = Icons.Default.MailOutline)
+                else -> LazyColumn(Modifier.fillMaxSize().testTag("invitations-list")) {
+                    items(state.items, key = { it.id }) { inv -> InvitationCard(inv, state.calendars, state.busy == inv.id, onAnswer = { a, cal -> vm.answer(inv, a, cal) }, onOpen = onOpen) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InvitationCard(inv: Invitation, calendars: List<CalendarInfo>, busy: Boolean, onAnswer: (String, String?) -> Unit, onOpen: (String, String) -> Unit) {
+    var target by remember(inv.id) { mutableStateOf(inv.calendar) }
+    val row = EventRow(title = inv.title, start = inv.start ?: "", end = inv.end, allDay = inv.allDay)
+    val span = EventTimes.span(row, ZoneId.systemDefault())
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).testTag("invitation-${inv.id}")) {
+        Text(inv.title.ifBlank { "(no title)" }, style = MaterialTheme.typography.titleMedium)
+        span?.let { Text(EventTimes.describe(it) + if (inv.recurring) " · repeats" else "", style = MaterialTheme.typography.bodyMedium) }
+        inv.location?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Text("From ${Guests.label(inv.organizer) ?: "someone"}" + (inv.address?.let { " to $it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(when (inv.state) { "new" -> "Not answered yet"; "accepted" -> "You said yes"; "tentative" -> "You said maybe"; "declined" -> "You said no"; "cancelled" -> "Cancelled by the organizer"; else -> inv.state },
+            style = MaterialTheme.typography.labelMedium, color = if (inv.state == "cancelled") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+        if (inv.state != "cancelled") {
+            if (calendars.size > 1) Picker("Put it in", target ?: calendars.first().slug, calendars.map { it.slug to it.name.ifBlank { it.slug } }, "invitation-${inv.id}-calendar") { target = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                listOf(Attendee.ACCEPTED to "Yes", Attendee.TENTATIVE to "Maybe", Attendee.DECLINED to "No").forEach { (st, w) ->
+                    FilterChip(selected = inv.state == st, onClick = { if (!busy) onAnswer(st, target?.takeIf { calendars.size > 1 }) }, label = { Text(w) }, modifier = Modifier.testTag("invitation-${inv.id}-$st"))
+                }
+                if (busy) CircularProgressIndicator(Modifier.size(20.dp))
+            }
+        }
+        if (inv.calendar != null && inv.file != null && inv.state != "declined") TextButton(onClick = { onOpen(inv.calendar, inv.file) }) { Text("Open in the calendar") }
+    }
+    HorizontalDivider()
 }

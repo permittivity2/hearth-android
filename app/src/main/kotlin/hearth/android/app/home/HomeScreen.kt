@@ -143,7 +143,7 @@ private const val SUITE_PAGE = "suite/page"
 
 /** The new-event form filled from a mail (the footer's "Add this to your calendar"): its subject, its sender, date and text. */
 private fun calendarFromMail(m: hearth.android.core.api.MailMessage): String =
-    CalendarRoutes.edit(day = java.time.LocalDate.now())
+    CalendarRoutes.newEvent(title = hearth.android.feature.mail.MailLink.eventTitle(m.subject), notes = hearth.android.feature.mail.MailLink.eventNotes(m), day = null)
 
 private const val DRIVE_PICK = "drive/pick"
 private const val ACCOUNTS = "accounts"
@@ -201,6 +201,8 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
     LaunchedEffect(link) { if (link != null) { nav.navigate(connectRoute(link)); onLinkTaken() } }
     // a notification's message: straight to it
     LaunchedEffect(open) { if (open != null && index.hasMail) { nav.navigate(MailRoutes.message(open.mailbox, open.uid)); onOpenTaken() } }
+    // a tapped event reminder (0.8.0): straight to its event
+    if (index.hasCalendar) hearth.android.feature.calendar.FollowCalendarLinks(nav, acct.baseDomain)
     // the active account's invite box (hearthd 0.113.0); a suite without the abilities shows none
     val invites = if (index.hasInvites) acct.invites else null
     val all = buildList {

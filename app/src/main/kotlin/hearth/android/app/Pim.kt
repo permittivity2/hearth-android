@@ -13,9 +13,17 @@ import androidx.work.WorkerParameters
 import hearth.android.feature.calendar.CalendarApi
 import hearth.android.feature.calendar.CalendarDatabase
 import hearth.android.feature.calendar.CalendarRepository
+import hearth.android.feature.calendar.ReminderScheduler
+import hearth.android.feature.calendar.Reminders
 import hearth.android.feature.calendar.RoomCalendarStore
 import hearth.android.feature.calendar.hasCalendar
 import hearth.android.feature.contacts.ContactsAbilities
+import hearth.android.feature.calendar.hasEventAlarms
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import hearth.android.feature.contacts.ContactsApi
 import hearth.android.feature.contacts.ContactsDatabase
 import hearth.android.feature.contacts.ContactsRepository
@@ -49,8 +57,18 @@ object Pim {
             // photos and deleting for good follow the suite's index
             ContactsRepository({ contactsApi ?: ContactsApi.of(a.client()).also { contactsApi = it } }, RoomContactsStore(cdb),
                 phone = RoomPhoneContactsStore(cdb), abilitiesOf = { ContactsAbilities.of(a.index.value) }, onQueued = queued), cdb,
-            CalendarRepository({ calendarApi ?: CalendarApi.of(a.client()).also { calendarApi = it } }, RoomCalendarStore(kdb), queued), kdb,
-        )
+            CalendarRepository({ calendarApi ?: CalendarApi.of(a.client()).also { calendarApi = it } }, RoomCalendarStore(kdb), queued,
+                abilities = { a.index.value }, me = { a.address.value }, onCopyChanged = { repo -> planReminders(app, a.baseDomain, repo, a.index.value.hasEventAlarms) }), kdb,
+        ).also { if (a.index.value.hasEventAlarms) CalendarReminderWorker.schedule(app) }
+    }
+
+    /** The phone's reminders of [baseDomain] planned again from its calendar copy (a week ahead). */
+    suspend fun planReminders(context: Context, baseDomain: String, repo: CalendarRepository, enabled: Boolean) {
+        if (!enabled) { ReminderScheduler.cancelAll(context, baseDomain); return }
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val rows = repo.cachedRows(today.minusDays(1), today.plusDays(Reminders.HORIZON.toDays() + 1))
+        ReminderScheduler.reschedule(context, baseDomain, Reminders.plan(rows, Instant.now(), zone))
     }
 
     fun contacts(context: Context, a: AccountGraph): ContactsRepository = entry(context, a).contacts
@@ -64,6 +82,7 @@ object Pim {
     /** Detached: the account's contacts and calendar copies go from the phone; the suite's data is never touched. */
     fun purge(context: Context, baseDomain: String) {
         close(baseDomain)
+        runCatching { ReminderScheduler.cancelAll(context, baseDomain) }
         runCatching { context.deleteDatabase(contactsDbName(baseDomain)) }
         runCatching { context.deleteDatabase(calendarDbName(baseDomain)) }
     }
@@ -95,6 +114,36 @@ class PimSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             val request = OneTimeWorkRequestBuilder<PimSyncWorker>().setConstraints(online).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
             runCatching { WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request) }
+        }
+    }
+}
+
+/**
+ * Keeps the phone's event reminders current without the app open: every few hours each signed-in account's next days
+ * are asked of the suite (when there is a network) and the reminders planned again from the copy.
+ */
+class CalendarReminderWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val graph = HearthApp.graph(applicationContext)
+        for (a in graph.accounts.value) {
+            if (!a.sessions.isSignedIn) continue
+            if (a.index.value.abilities.isEmpty()) a.restoreIndex()
+            val idx = a.index.value
+            if (!idx.hasCalendar) continue
+            val repo = Pim.calendar(applicationContext, a)
+            val today = LocalDate.now()
+            runCatching { repo.refresh(today.minusDays(1), today.plusDays(Reminders.HORIZON.toDays() + 1)) }
+                .onFailure { e -> Log.i("Hearth", "reminders ${a.baseDomain}: from the copy (${e.message})") }
+            runCatching { Pim.planReminders(applicationContext, a.baseDomain, repo, idx.hasEventAlarms) }
+        }
+        return Result.success()
+    }
+
+    companion object {
+        const val WORK = "calendar-reminders"
+        fun schedule(context: Context) {
+            val request = PeriodicWorkRequestBuilder<CalendarReminderWorker>(3, TimeUnit.HOURS).build()
+            runCatching { WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request) }
         }
     }
 }

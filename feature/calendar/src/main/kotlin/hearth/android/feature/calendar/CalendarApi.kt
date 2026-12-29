@@ -22,9 +22,62 @@ import retrofit2.http.Query
 /** The suite runs the calendar (`calendar-*`, hearthd 0.97.0): the tab shows. */
 val AbilityIndex.hasCalendar: Boolean get() = hasAll(Abilities.Ids.CALENDARS, Abilities.Ids.CALENDAR_EVENTS)
 
+/** Guests, reminders and the organizer on every event (hearthd 0.120.0, the release that brought calendar-invite-resend). */
+val AbilityIndex.hasEventGuests: Boolean get() = hasAll(Abilities.Ids.CALENDAR_INVITE_RESEND, Abilities.Ids.CALENDAR_SET_ATTENDEE_STATUS)
+/** Reminders (`alarms`) ride on the same release. */
+val AbilityIndex.hasEventAlarms: Boolean get() = has(Abilities.Ids.CALENDAR_INVITE_RESEND)
+/** Invitations received from accounts of the suite, answered in the app. */
+val AbilityIndex.hasInvitations: Boolean get() = hasAll(Abilities.Ids.CALENDAR_INVITATIONS, Abilities.Ids.CALENDAR_INVITATION_ANSWER)
+/** A calendar renamed or recoloured; an event moved to another calendar (`to_calendar`, the same release). */
+val AbilityIndex.canChangeCalendars: Boolean get() = has(Abilities.Ids.CALENDAR_CHANGE)
+val AbilityIndex.canRemoveCalendars: Boolean get() = has(Abilities.Ids.CALENDAR_REMOVE)
+val AbilityIndex.canMakeCalendars: Boolean get() = has(Abilities.Ids.CALENDAR_CREATE)
+
 @Serializable data class CalendarInfo(val slug: String = "", val name: String = "", val color: String? = null)
 @Serializable data class CalendarsAnswer(val items: List<CalendarInfo> = emptyList(), val total: Int = 0, val timezone: String? = null)
-@Serializable data class NewCalendar(val name: String)
+@Serializable data class NewCalendar(val name: String, val color: String? = null)
+/** calendar-change: a key left null is not sent (kept). */
+@Serializable data class CalendarChange(val name: String? = null, val color: String? = null)
+
+/**
+ * A reminder (a VALARM): [minutesBefore] the start (negative: after it), [action] display or email. One a client set at a
+ * fixed time or before the end comes as `{minutes_before: null, trigger, related}` and goes back exactly as it came.
+ */
+@Serializable
+data class Alarm(
+    @SerialName("minutes_before") val minutesBefore: Int? = null,
+    val action: String = DISPLAY,
+    val trigger: String? = null,
+    val related: String? = null,
+) {
+    val isPlain: Boolean get() = minutesBefore != null
+    companion object { const val DISPLAY = "display"; const val EMAIL = "email" }
+}
+
+@Serializable data class Person(val email: String = "", val name: String? = null)
+
+/** A guest: any address; [rsvpStatus] needs-action, accepted, declined or tentative; [role] required or optional. */
+@Serializable
+data class Attendee(
+    val email: String = "",
+    val name: String? = null,
+    val role: String = REQUIRED,
+    @SerialName("rsvp_status") val rsvpStatus: String = NEEDS_ACTION,
+) {
+    companion object {
+        const val REQUIRED = "required"; const val OPTIONAL = "optional"
+        const val NEEDS_ACTION = "needs-action"; const val ACCEPTED = "accepted"; const val DECLINED = "declined"; const val TENTATIVE = "tentative"
+    }
+}
+
+/** A guest as a write names one: the answer is never sent (the suite keeps each guest's answer by address). */
+@Serializable data class AttendeeWrite(val email: String, val name: String? = null, val role: String = Attendee.REQUIRED)
+
+/** What a save mailed: the addresses invited, told of a change, told of a cancellation; [error] when the mail server refused. */
+@Serializable
+data class Invitations(val sent: List<String> = emptyList(), val updated: List<String> = emptyList(), val cancelled: List<String> = emptyList(), val error: String? = null) {
+    val isEmpty: Boolean get() = sent.isEmpty() && updated.isEmpty() && cancelled.isEmpty() && error == null
+}
 
 /**
  * One occurrence of `calendar-events` (one row a day of a series), or one event of `calendar-event` (every field).
@@ -53,6 +106,19 @@ data class EventRow(
     val rrule: String? = null,
     @SerialName("changed_occurrences") val changedOccurrences: Int = 0,
     @SerialName("excluded_occurrences") val excludedOccurrences: Int = 0,
+    /** The key of this occurrence of a series (its first one too), as `recurrence_id` takes it (hearthd 0.120.0). */
+    @SerialName("occurrence_key") val occurrenceKey: String? = null,
+    /** Null from a suite before 0.120.0 (nothing known), else the event's reminders. */
+    val alarms: List<Alarm>? = null,
+    val organizer: Person? = null,
+    val attendees: List<Attendee> = emptyList(),
+    /** The account organizes it (or nobody does): it may change the guests and send the invitations. */
+    @SerialName("is_organizer") @Serializable(with = LooseBoolean::class) val isOrganizer: Boolean = true,
+    /** A save's answer only: what was mailed. */
+    val invitations: Invitations? = null,
+    /** calendar-set-attendee-status only: how the organizer was told (updated, mailed, not mailed ...). */
+    @SerialName("organizer_told") val organizerTold: String? = null,
+    val error: String? = null,
 ) {
     /** The occurrence's key in the cache: calendar, file and the occurrence's own key. */
     val key: String get() = "$calendar/$file#${recurrenceId ?: ""}"
@@ -83,7 +149,46 @@ data class EventWrite(
     val description: String? = null,
     val repeat: String? = null,
     val etag: String? = null,
+    /** The whole list ([] removes them all); null keeps what is there. */
+    val alarms: List<Alarm>? = null,
+    /** The whole guest list ([] removes every guest, who is told); null keeps it. */
+    val attendees: List<AttendeeWrite>? = null,
+    /** false: nobody is mailed. */
+    val notify: Boolean? = null,
+    /** Another calendar's slug: the whole event moves there (never one occurrence). */
+    @SerialName("to_calendar") val toCalendar: String? = null,
 )
+
+/** One invitation received from an account of the suite ([state] new, accepted, tentative, declined or cancelled). */
+@Serializable
+data class Invitation(
+    @SerialName("invitation_id") val id: Long = 0,
+    val state: String = "new",
+    @SerialName("rsvp_status") val rsvpStatus: String? = null,
+    val uid: String? = null,
+    val address: String? = null,
+    val organizer: Person? = null,
+    val title: String = "",
+    val location: String? = null,
+    val description: String? = null,
+    val start: String? = null,
+    val end: String? = null,
+    @SerialName("all_day") @Serializable(with = LooseBoolean::class) val allDay: Boolean = false,
+    @Serializable(with = LooseBoolean::class) val recurring: Boolean = false,
+    val attendees: List<Attendee> = emptyList(),
+    val calendar: String? = null,
+    val file: String? = null,
+    @SerialName("received_at") val receivedAt: String? = null,
+    @SerialName("answered_at") val answeredAt: String? = null,
+)
+
+@Serializable data class InvitationsAnswer(val items: List<Invitation> = emptyList(), val total: Int = 0, val waiting: Int = 0)
+@Serializable data class InvitationAnswer(val answer: String, val calendar: String? = null)
+@Serializable data class AttendeeStatus(val email: String, val status: String)
+@Serializable data class InviteAgain(val to: List<String>? = null)
+@Serializable data class InviteAgainAnswer(@Serializable(with = LooseBoolean::class) val ok: Boolean = false, val invitations: Invitations? = null)
+@Serializable data class DeleteAnswer(val deleted: String? = null, val invitations: Invitations? = null)
+@Serializable data class CalendarRemoved(val deleted: String? = null, val name: String? = null, val events: Int = 0, val cancelled: List<String> = emptyList(), val error: String? = null)
 
 @Serializable
 data class CalendarSettings(
@@ -99,8 +204,14 @@ interface CalendarApi {
     @GET(Abilities.Paths.CALENDAR_EVENT) suspend fun event(@Path("calendar") calendar: String, @Path("file") file: String, @Query("recurrence_id") recurrenceId: String? = null): EventRow
     @POST(Abilities.Paths.CALENDAR_ADD) suspend fun add(@Body body: EventWrite): EventRow
     @PATCH(Abilities.Paths.CALENDAR_UPDATE) suspend fun update(@Path("calendar") calendar: String, @Path("file") file: String, @Query("recurrence_id") recurrenceId: String?, @Body body: EventWrite): EventRow
-    @DELETE(Abilities.Paths.CALENDAR_DELETE) suspend fun delete(@Path("calendar") calendar: String, @Path("file") file: String, @Query("recurrence_id") recurrenceId: String? = null, @Query("etag") etag: String? = null): JsonElement
+    @DELETE(Abilities.Paths.CALENDAR_DELETE) suspend fun delete(@Path("calendar") calendar: String, @Path("file") file: String, @Query("recurrence_id") recurrenceId: String? = null, @Query("etag") etag: String? = null): DeleteAnswer
     @GET(Abilities.Paths.CALENDAR_SETTINGS) suspend fun settings(): CalendarSettings
+    @PATCH(Abilities.Paths.CALENDAR_CHANGE) suspend fun changeCalendar(@Path("calendar") calendar: String, @Body body: CalendarChange): CalendarInfo
+    @DELETE(Abilities.Paths.CALENDAR_REMOVE) suspend fun removeCalendar(@Path("calendar") calendar: String, @Query("confirm") confirm: Boolean = true): CalendarRemoved
+    @POST(Abilities.Paths.CALENDAR_INVITE_RESEND) suspend fun inviteAgain(@Path("calendar") calendar: String, @Path("file") file: String, @Body body: InviteAgain): InviteAgainAnswer
+    @POST(Abilities.Paths.CALENDAR_SET_ATTENDEE_STATUS) suspend fun attendeeStatus(@Path("calendar") calendar: String, @Path("file") file: String, @Body body: AttendeeStatus): EventRow
+    @GET(Abilities.Paths.CALENDAR_INVITATIONS) suspend fun invitations(@Query("all") all: Boolean? = null): InvitationsAnswer
+    @POST(Abilities.Paths.CALENDAR_INVITATION_ANSWER) suspend fun answerInvitation(@Path("invitation_id") id: Long, @Body body: InvitationAnswer): Invitation
 
     companion object {
         fun of(client: HearthClient): CalendarApi = Retrofit.Builder()

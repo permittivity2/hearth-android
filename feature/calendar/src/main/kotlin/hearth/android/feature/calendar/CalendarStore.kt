@@ -66,6 +66,12 @@ interface CalendarStore {
     suspend fun rowsOfFile(calendar: String, file: String): List<EventRow>
     suspend fun removeFile(calendar: String, file: String)
     suspend fun covered(): Covered?
+    /** Every row of a calendar deleted on the suite goes. */
+    suspend fun removeCalendarRows(slug: String)
+    /** A calendar renamed or recoloured: its rows carry the new name and colour. */
+    suspend fun renameCalendarRows(slug: String, name: String?, color: String?)
+    /** Every row (for the reminders, which look a week ahead). */
+    suspend fun allRows(): List<EventRow>
     suspend fun text(key: String): String?
     suspend fun putText(key: String, value: String?)
     suspend fun ops(): List<EventOp>
@@ -109,6 +115,9 @@ interface CalendarDao {
     @Query("DELETE FROM events WHERE `key` = :key") suspend fun remove(key: String)
     @Query("SELECT * FROM events WHERE calendar = :calendar AND file = :file") suspend fun ofFile(calendar: String, file: String): List<EventEntity>
     @Query("DELETE FROM events WHERE calendar = :calendar AND file = :file") suspend fun removeFile(calendar: String, file: String)
+    @Query("DELETE FROM events WHERE calendar = :calendar") suspend fun removeCalendar(calendar: String)
+    @Query("SELECT * FROM events WHERE calendar = :calendar") suspend fun ofCalendar(calendar: String): List<EventEntity>
+    @Query("SELECT * FROM events") suspend fun all(): List<EventEntity>
     @Transaction suspend fun replaceRange(from: Long, to: Long, rows: List<EventEntity>) { removeRange(from, to); upsert(rows) }
     @Query("SELECT * FROM calendars ORDER BY position") suspend fun calendars(): List<CalendarEntity>
     @Query("DELETE FROM calendars") suspend fun clearCalendars()
@@ -164,6 +173,11 @@ class RoomCalendarStore(val db: CalendarDatabase) : CalendarStore {
     override suspend fun rowsOfFile(calendar: String, file: String) = dao.ofFile(calendar, file).mapNotNull { it.model() }
     override suspend fun removeFile(calendar: String, file: String) { dao.removeFile(calendar, file); bump() }
     override suspend fun covered(): Covered? = dao.text(COVERED)?.split('|')?.takeIf { it.size == 3 }?.let { p -> runCatching { Covered(LocalDate.parse(p[0]), LocalDate.parse(p[1]), p[2].toLong()) }.getOrNull() }
+    override suspend fun removeCalendarRows(slug: String) { dao.removeCalendar(slug); bump() }
+    override suspend fun renameCalendarRows(slug: String, name: String?, color: String?) {
+        dao.upsert(dao.ofCalendar(slug).mapNotNull { it.model()?.let { r -> r.copy(calendarName = name ?: r.calendarName, color = color ?: r.color).entity() } }); bump()
+    }
+    override suspend fun allRows() = dao.all().mapNotNull { it.model() }
     override suspend fun text(key: String) = dao.text(key)
     override suspend fun putText(key: String, value: String?) { if (value == null) dao.removeText(key) else dao.putText(KvEntity(key, value)); bump() }
     override suspend fun ops() = dao.ops().map { EventOp(it.id, it.kind, it.calendar, it.file, it.rid, it.body, it.state, it.attempts, it.error, it.conflict, it.createdAt) }
@@ -202,6 +216,11 @@ class InMemoryCalendarStore : CalendarStore {
     override suspend fun rowsOfFile(calendar: String, file: String) = rowMap.values.filter { it.calendar == calendar && it.file == file }
     override suspend fun removeFile(calendar: String, file: String) { rowMap.values.removeAll { it.calendar == calendar && it.file == file }; bump() }
     override suspend fun covered() = cov
+    override suspend fun removeCalendarRows(slug: String) { rowMap.values.removeAll { it.calendar == slug }; bump() }
+    override suspend fun renameCalendarRows(slug: String, name: String?, color: String?) {
+        rowMap.replaceAll { _, r -> if (r.calendar == slug) r.copy(calendarName = name ?: r.calendarName, color = color ?: r.color) else r }; bump()
+    }
+    override suspend fun allRows() = rowMap.values.toList()
     override suspend fun text(key: String) = kv[key]
     override suspend fun putText(key: String, value: String?) { if (value == null) kv.remove(key) else kv[key] = value; bump() }
     override suspend fun ops() = opList.toList()
