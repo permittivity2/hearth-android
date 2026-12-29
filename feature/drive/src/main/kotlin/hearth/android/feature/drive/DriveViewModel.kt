@@ -135,11 +135,13 @@ class DriveViewModel(private val repo: DriveRepository, private val downloader: 
             _state.update { it.copy(upload = UploadProgress(0, total, parts.size), error = null) }
             var uploaded = 0
             val skipped = mutableListOf<String>()
+            val renamed = mutableListOf<String>()   // hearthd 0.124.0: names the suite numbered (on_conflict=rename)
             try {
                 val (big, small) = parts.partition { repo.needsChunks(it) }
                 for (p in big) {
                     if (!repo.hasChunkedUploads) { skipped += repo.tooBig(p); doneBefore += p.size; continue }
-                    repo.uploadChunked(folderId, p) { done, _ -> _state.update { it.copy(upload = UploadProgress(doneBefore + done, total, parts.size)) } }
+                    val item = repo.uploadChunked(folderId, p) { done, _ -> _state.update { it.copy(upload = UploadProgress(doneBefore + done, total, parts.size)) } }
+                    if (item.renamed) renamed += item.name
                     doneBefore += p.size
                     uploaded += 1
                 }
@@ -148,8 +150,9 @@ class DriveViewModel(private val repo: DriveRepository, private val downloader: 
                     doneBefore += batch.sumOf { if (it.size > 0) it.size else 0L }
                     uploaded += r.uploaded
                     skipped += r.skipped.map { it.toString().trim('"') }
+                    renamed += r.items.filter { it.renamed }.mapNotNull { it.name }
                 }
-                notice(if (skipped.isEmpty()) "$uploaded file(s) uploaded." else "$uploaded uploaded; skipped: ${skipped.joinToString()}")
+                notice(uploadSentence(uploaded, skipped, renamed))
             } catch (e: Throwable) {
                 _state.update { it.copy(error = e.userMessage()) }
             } finally {
@@ -251,6 +254,13 @@ class DriveViewModel(private val repo: DriveRepository, private val downloader: 
     }
 
     companion object {
+        /** "2 file(s) uploaded; 1 under a new name: a (2).jpg" -- the names the suite numbered said, never a silent rename. */
+        fun uploadSentence(uploaded: Int, skipped: List<String>, renamed: List<String>): String = buildString {
+            append(if (skipped.isEmpty()) "$uploaded file(s) uploaded" else "$uploaded uploaded; skipped: ${skipped.joinToString()}")
+            if (renamed.isNotEmpty()) append("; ${renamed.size} under a new name (the name was taken): ${renamed.joinToString()}")
+            append('.')
+        }
+
         /** An UploadPart over a content Uri: its display name, type and size from the resolver. */
         fun partOf(resolver: ContentResolver, uri: Uri): UploadPart {
             var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"

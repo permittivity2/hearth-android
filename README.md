@@ -118,6 +118,17 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   `archive`, else one named Archive); an account without one gets it made by the suite on the first archive. A row moved
   away never comes back from a list answer asked before the move. The images bar's button reads "Always show images /
   from <sender>" on two lines.
+- **0.12.0** (hearthd 0.124.0): **swipe either way** -- a swipe left trashes (with Undo: the message comes back from the
+  Trash by its new uid), and **Settings > Mail on this phone > Swipe actions** picks what each side does (Archive, Trash,
+  Read / unread, Star / unstar or nothing; defaults right Archive, left Trash, as on iOS). Each side works like 0.11.0's
+  archive: stop part way and tap the question ("Trash?", "Mark read?", "Star?"), or swipe across to do it at once; every
+  change shows at once with Undo, and a refusal is said in the suite's words. In the Trash a left swipe asks "Delete for
+  good?" and only a tap does it. **The suite's new fields**: a mail's parts the suite marks `inline` with a `content_id`
+  are shown in place and never listed as attachments (the app's own `cid:` search kept for older suites); "Edit
+  calendar entry" saves into the calendar picked in the form (save-suggestion's `calendar`); the long press asks
+  calendar-suggestions for that message alone (`uid` + `mailbox`); uploads and Save to Drive send `on_conflict=rename`,
+  so the suite numbers a taken name at the moment it writes ("a (2).jpg") and the drive's upload says which files got
+  a new name (an older suite: the app numbers the name itself, as before).
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

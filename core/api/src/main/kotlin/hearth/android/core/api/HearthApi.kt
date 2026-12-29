@@ -74,11 +74,12 @@ interface HearthApi {
     @POST(Abilities.Paths.DRIVE_COPY) suspend fun driveCopy(@Body body: DriveCopyRequest): DriveMoveResult
     // the chunked upload (UpcomingAbilities): start and finish are JSON, the parts are bytes in HearthFiles
     @POST(UpcomingAbilities.Paths.DRIVE_UPLOADS) suspend fun driveUploadStart(@Body body: UploadStartRequest): UploadStartResult
-    @POST(UpcomingAbilities.Paths.DRIVE_UPLOAD_FINISH) suspend fun driveUploadFinish(@Path("id") uploadId: String): DriveItem
+    @POST(UpcomingAbilities.Paths.DRIVE_UPLOAD_FINISH) suspend fun driveUploadFinish(@Path("id") uploadId: String, @Body body: UploadFinishRequest = UploadFinishRequest()): DriveItem
     @DELETE(UpcomingAbilities.Paths.DRIVE_UPLOAD_CANCEL) suspend fun driveUploadCancel(@Path("id") uploadId: String): JsonElement
 
     // ---- the calendar's AI proposals from mail (404 with a sentence while the suite's calendar AI is off) ----
-    @GET(Abilities.Paths.CALENDAR_SUGGESTIONS) suspend fun calendarSuggestions(): CalendarSuggestions
+    /** hearthd 0.124.0 filters to one message by [messageId] or [uid] + [mailbox]; an older suite ignores them and answers all. */
+    @GET(Abilities.Paths.CALENDAR_SUGGESTIONS) suspend fun calendarSuggestions(@Query("message_id") messageId: String? = null, @Query("uid") uid: Long? = null, @Query("mailbox") mailbox: String? = null): CalendarSuggestions
 
     // ---- notes ----
     @GET(Abilities.Paths.NOTES_LIST) suspend fun notesList(

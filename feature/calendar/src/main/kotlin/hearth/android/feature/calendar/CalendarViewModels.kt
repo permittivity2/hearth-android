@@ -359,7 +359,9 @@ class EventEditViewModel(private val repo: CalendarRepository, private val calen
         viewModelScope.launch {
             val z = zone()
             val full = EventForm.full(f, z)
-            if (isNew && suggestion != null && repo.savesEditedSuggestions) {
+            // an older suite saves a proposal into its first calendar only: another calendar picked gets a plain new event there
+            val pickedOther = !repo.savesSuggestionToCalendar && full.calendar != null && full.calendar != s.calendars.firstOrNull()?.slug
+            if (isNew && suggestion != null && repo.savesEditedSuggestions && !pickedOther) {
                 // the proposal saved as edited; a suite that refuses it (the proposal gone meanwhile) still gets the event
                 val r = runCatching { repo.saveSuggestion(suggestion, full) }
                 if (r.isFailure) { repo.create(full); _state.update { it.copy(error = "Saved as a new event: the suite's proposal could not be completed (${r.exceptionOrNull()?.userMessage()}).") } }

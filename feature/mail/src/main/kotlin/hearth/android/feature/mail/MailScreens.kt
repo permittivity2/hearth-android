@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.DriveFileMove
@@ -151,8 +152,11 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
     val listState = rememberLazyListState()
     // 0.10.0: a tap on the Mail tab while the list is on the screen: back to the newest
     hearth.android.core.ui.OnTabReselect("mail") { vm.clearSelection(); listState.animateScrollToItem(0) }
-    // the one row swiped open on its "Archive?" (another swipe, a tap or five seconds close it)
-    var revealed by remember { mutableStateOf<Long?>(null) }
+    // the one row swiped open on its question, and to which side (another swipe, a tap or five seconds close it)
+    var revealed by remember { mutableStateOf<Pair<Long, SwipeSide>?>(null) }
+    // what each side does (Settings > Swipe actions), read again whenever the list comes back
+    var swipeKinds by remember { mutableStateOf(vm.swipeRight to vm.swipeLeft) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { swipeKinds = vm.swipeRight to vm.swipeLeft; onPauseOrDispose { } }
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
     LaunchedEffect(state.restored) {
@@ -166,11 +170,30 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
             if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undo(offer)
         }
     }
+    // a read/unread or star change made by a swipe (0.12.0): said with Undo
+    LaunchedEffect(state.flip) {
+        state.flip?.let { f ->
+            val r = snackbar.showSnackbar(f.text, actionLabel = "Undo", duration = androidx.compose.material3.SnackbarDuration.Short)
+            vm.flipShown(f.op)
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undoFlip(f)
+        }
+    }
     LaunchedEffect(state.noteMade) {
         state.noteMade?.let { id ->
             val r = snackbar.showSnackbar("Added to Notes", actionLabel = "Open", duration = androidx.compose.material3.SnackbarDuration.Long)
             vm.noteShown()
             if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.openNote(id)
+        }
+    }
+    // 0.12.0: new mail arriving above the top row while the list sits at the top shows (the list kept its place by row,
+    // so a refresh with new messages left them above the screen)
+    var lastTop by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.shown.firstOrNull()?.uid) {
+        val top = state.shown.firstOrNull()?.uid
+        val prev = lastTop; lastTop = top
+        if (prev != null && top != null && top > prev) {
+            val idx = state.shown.indexOfFirst { it.uid == prev }
+            if (idx > 0 && listState.firstVisibleItemIndex == idx && listState.firstVisibleItemScrollOffset == 0) listState.scrollToItem(0)
         }
     }
     LaunchedEffect(Unit) { vm.resumed() }
@@ -242,19 +265,24 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
                     state.items.isEmpty() -> EmptyState("Nothing here yet", detail = "Nothing is on this phone for ${state.mailbox} and the suite did not answer.", icon = Icons.Default.CloudQueue)
                     else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                         items(shown, key = { it.uid }) { h ->
-                            SwipeToArchive(
-                                revealed = revealed == h.uid,
-                                enabled = !state.selecting && state.mailbox != vm.archiveTarget,
-                                onReveal = { revealed = h.uid },
-                                onHide = { if (revealed == h.uid) revealed = null },
-                                onArchive = { revealed = null; vm.archive(h) },
+                            val forGood = vm.trashIsForGood
+                            val rightKind = swipeKinds.first.takeIf { vm.swipeAllowed(it) }
+                            val leftKind = swipeKinds.second.takeIf { vm.swipeAllowed(it) }
+                            SwipeActions(
+                                revealed = revealed?.takeIf { it.first == h.uid }?.second,
+                                enabled = !state.selecting,
+                                right = rightKind?.let { swipeSpec(it, h, forGood) },
+                                left = leftKind?.let { swipeSpec(it, h, forGood) },
+                                onReveal = { side -> revealed = h.uid to side },
+                                onHide = { if (revealed?.first == h.uid) revealed = null },
+                                onAct = { side -> revealed = null; (if (side == SwipeSide.RIGHT) rightKind else leftKind)?.let { vm.swipe(it, h) } },
                             ) {
                                 Box {
                                     MailRow(h, selecting = state.selecting, selected = h.uid in state.selected,
                                         onClick = {
                                             when {
                                                 state.selecting -> vm.select(h.uid)
-                                                revealed == h.uid -> revealed = null
+                                                revealed?.first == h.uid -> revealed = null
                                                 else -> { vm.keep(h.uid); onOpen(state.mailbox, h.uid) }
                                             }
                                         },
@@ -382,18 +410,40 @@ fun SelectionBar(count: Int, onClose: () -> Unit, onRead: () -> Unit, onUnread: 
     )
 }
 
+/** The side a row was swiped to: [RIGHT] = the finger went right (the row's left edge uncovered). */
+enum class SwipeSide { RIGHT, LEFT }
+
 /**
- * A row that slides right to archive (0.11.0). Let go past a third of the bar's width and it stays open on "Archive?" in
- * the uncovered space: a tap there archives; a tap on the row, a swipe back or five seconds close it. Let go past
- * [FULL_SWIPE] of the row's width and it archives straight away (the list offers Undo).
+ * One side's action as a row shows it (0.12.0): [ask] while it waits for a tap ("Trash?"), [now] past the full swipe
+ * ("Trash"); [full] false: only the tap does it (deleting for good from the Trash); [removes]: the row leaves the list.
+ */
+data class SwipeSpec(val kind: SwipeKind, val ask: String, val now: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val full: Boolean = true, val removes: Boolean = true, val tag: String = "${kind.key}-confirm")
+
+/** What [kind] looks like on the row [h] (a read row offers "Mark unread?", a starred one "Unstar?"); null: nothing on that side. */
+fun swipeSpec(kind: SwipeKind, h: MailHeader, trashIsForGood: Boolean = false): SwipeSpec? = when (kind) {
+    SwipeKind.ARCHIVE -> SwipeSpec(kind, "Archive?", "Archive", Icons.Default.Archive)
+    SwipeKind.TRASH -> if (trashIsForGood) SwipeSpec(kind, "Delete for good?", "Delete for good", Icons.Default.DeleteForever, full = false)
+                       else SwipeSpec(kind, "Trash?", "Trash", Icons.Default.Delete)
+    SwipeKind.READ -> if (h.flags.seen) SwipeSpec(kind, "Mark unread?", "Mark unread", Icons.Default.MarkEmailUnread, removes = false)
+                      else SwipeSpec(kind, "Mark read?", "Mark read", Icons.Default.MarkEmailRead, removes = false)
+    SwipeKind.FLAG -> if (h.flags.flagged) SwipeSpec(kind, "Unstar?", "Unstar", Icons.Default.StarBorder, removes = false)
+                      else SwipeSpec(kind, "Star?", "Star", Icons.Default.Star, removes = false)
+    SwipeKind.NONE -> null
+}
+
+/**
+ * A row that slides either way (0.12.0; right only, to archive, in 0.3.0-0.11.0). Let go past a third of the bar's
+ * width and it stays open on the side's question ("Archive?", "Trash?", "Mark read?", "Star?") in the uncovered space: a
+ * tap there does it; a tap on the row, a swipe back or five seconds close it. Let go past [FULL_SWIPE] of the row's
+ * width and it is done straight away (the list offers Undo), unless the side says [SwipeSpec.full] false.
  *
  * 0.3.0-0.10.0 kept the finger's position in an Animatable moved by a coroutine per move event; on a phone the last of
  * those could run after the finger lifted and cancel the settling animation, and with it the call that made the bar
- * tappable: the bar stayed open and a tap on it did nothing. Now the finger's position is plain state, the bar is
- * tappable whenever it shows, and the row is told open or closed before any animation runs.
+ * tappable: the bar stayed open and a tap on it did nothing. Since 0.11.0 the finger's position is plain state, the bar
+ * is tappable whenever it shows, and the row is told open or closed before any animation runs.
  */
 @Composable
-fun SwipeToArchive(revealed: Boolean, enabled: Boolean, onReveal: () -> Unit, onHide: () -> Unit, onArchive: () -> Unit, content: @Composable () -> Unit) {
+fun SwipeActions(revealed: SwipeSide?, enabled: Boolean, right: SwipeSpec?, left: SwipeSpec?, onReveal: (SwipeSide) -> Unit, onHide: () -> Unit, onAct: (SwipeSide) -> Unit, content: @Composable () -> Unit) {
     val density = LocalDensity.current
     val revealPx = with(density) { 132.dp.toPx() }
     var widthPx by remember { mutableStateOf(0) }
@@ -404,40 +454,57 @@ fun SwipeToArchive(revealed: Boolean, enabled: Boolean, onReveal: () -> Unit, on
     val x = if (dragging) dragX else settle.value
     val scope = rememberCoroutineScope()
     LaunchedEffect(revealed) {
-        if (revealed) {
-            if (!dragging) runCatching { settle.animateTo(revealPx) }
+        if (revealed != null) {
+            if (!dragging) runCatching { settle.animateTo(if (revealed == SwipeSide.RIGHT) revealPx else -revealPx) }
             kotlinx.coroutines.delay(5000); onHide()
         } else if (!dragging && settle.value != 0f) runCatching { settle.animateTo(0f) }
     }
-    val full = x >= fullPx
+    val side = if (x > 0f) SwipeSide.RIGHT else SwipeSide.LEFT
+    val spec = if (x > 0.5f) right else if (x < -0.5f) left else null
+    val full = spec != null && spec.full && kotlin.math.abs(x) >= fullPx
     Box(Modifier.fillMaxWidth().onSizeChanged { widthPx = it.width }) {
-        if (x > 0.5f) Row(Modifier.matchParentSize().background(if (full) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.fillMaxHeight().width(with(density) { x.toDp() })
-                    .clickable(enabled = !dragging && x > revealPx * 0.33f, onClickLabel = "Archive", onClick = onArchive)
-                    .testTag("archive-confirm").padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val tint = if (full) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
-                Icon(Icons.Default.Archive, contentDescription = null, tint = tint)
-                Spacer(Modifier.width(8.dp))
-                Text(if (full) "Archive" else "Archive?", color = tint, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+        if (spec != null) {
+            val (bg, fg) = swipeColours(spec.kind, full)
+            Row(Modifier.matchParentSize().background(bg), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (side == SwipeSide.RIGHT) Arrangement.Start else Arrangement.End) {
+                Row(
+                    Modifier.fillMaxHeight().width(with(density) { kotlin.math.abs(x).toDp() })
+                        .clickable(enabled = !dragging && kotlin.math.abs(x) > revealPx * 0.33f, onClickLabel = spec.now, onClick = { onAct(side) })
+                        .testTag(spec.tag).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (side == SwipeSide.RIGHT) Arrangement.Start else Arrangement.End,
+                ) {
+                    Icon(spec.icon, contentDescription = null, tint = fg)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (full) spec.now else spec.ask, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
         Box(
             Modifier.offset { IntOffset(x.roundToInt(), 0) }.fillMaxWidth().background(MaterialTheme.colorScheme.background)
                 .draggable(
                     orientation = Orientation.Horizontal,
-                    enabled = enabled,
-                    state = rememberDraggableState { d -> dragX = (dragX + d).coerceIn(0f, if (widthPx > 0) widthPx.toFloat() else revealPx * 1.6f) },
+                    enabled = enabled && (right != null || left != null),
+                    state = rememberDraggableState { d ->
+                        val max = if (widthPx > 0) widthPx.toFloat() else revealPx * 1.6f
+                        dragX = (dragX + d).coerceIn(if (left != null) -max else 0f, if (right != null) max else 0f)
+                    },
                     onDragStarted = { dragX = settle.value; dragging = true; scope.launch { settle.stop() } },
                     onDragStopped = {
                         val at = dragX
+                        val s = if (at > 0f) SwipeSide.RIGHT else SwipeSide.LEFT
+                        val sp = if (at > 0f) right else left
+                        val sign = if (at > 0f) 1f else -1f
                         settle.snapTo(at)
                         dragging = false
                         when {
-                            at >= fullPx -> { onArchive(); runCatching { settle.animateTo(widthPx.toFloat()) }; kotlinx.coroutines.delay(1500); runCatching { settle.animateTo(0f) } }
-                            at > revealPx * 0.33f -> { onReveal(); runCatching { settle.animateTo(revealPx) } }
+                            sp == null -> { onHide(); runCatching { settle.animateTo(0f) } }
+                            sp.full && kotlin.math.abs(at) >= fullPx -> {
+                                onAct(s)
+                                runCatching { settle.animateTo(sign * widthPx.toFloat()) }
+                                kotlinx.coroutines.delay(if (sp.removes) 1500 else 150)
+                                runCatching { settle.animateTo(0f) }
+                            }
+                            kotlin.math.abs(at) > revealPx * 0.33f -> { onReveal(s); runCatching { settle.animateTo(sign * revealPx) } }
                             else -> { onHide(); runCatching { settle.animateTo(0f) } }
                         }
                     },
@@ -446,7 +513,24 @@ fun SwipeToArchive(revealed: Boolean, enabled: Boolean, onReveal: () -> Unit, on
     }
 }
 
-/** How far across the row (a share of its width) a swipe archives without the "Archive?" step. */
+/** The bar's colours: the trash in the error colours, read/star in the tertiary ones, archive as in 0.11.0. */
+@Composable
+private fun swipeColours(kind: SwipeKind, full: Boolean): Pair<Color, Color> {
+    val c = MaterialTheme.colorScheme
+    return when (kind) {
+        SwipeKind.TRASH -> if (full) c.error to c.onError else c.errorContainer to c.onErrorContainer
+        SwipeKind.READ, SwipeKind.FLAG -> if (full) c.tertiary to c.onTertiary else c.tertiaryContainer to c.onTertiaryContainer
+        else -> if (full) c.primaryContainer to c.onPrimaryContainer else c.secondaryContainer to c.onSecondaryContainer
+    }
+}
+
+/** 0.11.0's archive-only row (kept for its tests): [SwipeActions] with Archive on the right and nothing on the left. */
+@Composable
+fun SwipeToArchive(revealed: Boolean, enabled: Boolean, onReveal: () -> Unit, onHide: () -> Unit, onArchive: () -> Unit, content: @Composable () -> Unit) =
+    SwipeActions(revealed = if (revealed) SwipeSide.RIGHT else null, enabled = enabled, right = SwipeSpec(SwipeKind.ARCHIVE, "Archive?", "Archive", Icons.Default.Archive), left = null,
+        onReveal = { onReveal() }, onHide = onHide, onAct = { onArchive() }, content = content)
+
+/** How far across the row (a share of its width) a swipe acts without the question step ("Archive?"). */
 const val FULL_SWIPE = 0.6f
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -624,7 +708,9 @@ private fun MessageBody(
     val prepared = remember(m.html, imagesOn, dark) { m.html?.takeIf { it.isNotBlank() }?.let { HtmlMail.prepare(it, HtmlMail.Options(loadImages = imagesOn, dark = dark)) } }
     // the WebView could not show the page (0.10.0): the text instead, with why, never Chromium's error page
     var htmlFailed by remember(m.uid, m.mailbox) { mutableStateOf<String?>(null) }
-    val inlineShown = remember(prepared, m.attachments, htmlFailed) { if (htmlFailed != null) emptySet() else HtmlMail.shownInline(prepared, m.attachments) }
+    // 0.12.0: the suite's `inline` + `content_id` decide (hearthd 0.124.0); such a part is shown in place, never listed
+    val htmlShown = prepared != null && htmlFailed == null
+    val inlineShown = remember(prepared, m.attachments, htmlFailed) { if (htmlShown) HtmlMail.shownInline(prepared, m.attachments) else HtmlMail.shownUnderText(m, htmlShown = false) }
     val listed = m.attachments.filter { it.index !in inlineShown }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(m.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.titleLarge)
@@ -680,7 +766,7 @@ private fun MessageBody(
             val quoteColor = MaterialTheme.colorScheme.onSurfaceVariant
             val linked = remember(body, linkColor, quoteColor) { linkedText(body, linkColor, quoteColor) { url -> onLink(url) } }
             SelectionContainer { Text(linked, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("message-body")) }
-            val inline = remember(m) { HtmlMail.inlineImages(m) }
+            val inline = remember(m, htmlFailed) { HtmlMail.inlineImages(m, htmlShown = false) }
             if (inline.isNotEmpty()) { Spacer(Modifier.height(8.dp)); InlineImages(inline, bytes = part, onOpen = { a -> if (onView != null) onView(a) else onOpen(a) }) }
             htmlFailed?.let { why -> Text("Shown as text: the HTML of this message could not be shown ($why).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp)) }
             if (m.textFrom == "html" && prepared == null) Text("Shown as text: the message was HTML, and this suite answers its text only.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))

@@ -143,16 +143,20 @@ class MailRepository(
 
     /** Trashes messages (`mail-delete`: to the Trash, or gone for good from the Trash itself), the same way. [mailboxes] names the Trash. */
     fun trashAway(mailbox: String, uids: Set<Long>, unseen: Int, mailboxes: List<Mailbox>): Long {
-        val trash = mailboxes.firstOrNull { it.role.equals("trash", ignoreCase = true) }?.name ?: mailboxes.firstOrNull { it.name.equals("Trash", ignoreCase = true) }?.name
+        val trash = trashFolder(mailboxes)
         val forGood = trash != null && trash == mailbox
-        return removeAway(mailbox, uids, unseen, if (forGood) null else (trash ?: "Trash"), if (forGood) "Deleted" else "Moved to ${trash ?: "Trash"}") { uid -> apiCall { client.api.mailDelete(uid, mailbox) }; null }
+        // 0.12.0: the suite answers where each message went and its uid there (mail-delete's `to`, `new_uid`), so a
+        // trash is taken back like a move; from the Trash itself it is gone for good and offers nothing
+        var wentTo: String? = null
+        return removeAway(mailbox, uids, unseen, if (forGood) null else (trash ?: "Trash"), if (forGood) "Deleted" else "Moved to ${trash ?: "Trash"}", undoable = !forGood,
+            undoTo = { wentTo }) { uid -> val r = apiCall { client.api.mailDelete(uid, mailbox) }; if (r.to != null) wentTo = r.to; if (r.trashed) r.newUid else null }
     }
 
     /**
      * Takes messages off [mailbox] at once and asks the suite after. [call] answers the message's new uid where it went
      * (mail-move's `new_uid`), so an [undoable] change offers Undo once every message's new uid is known.
      */
-    private fun removeAway(mailbox: String, uids: Set<Long>, unseen: Int, to: String?, done: String, undoable: Boolean = false, call: suspend (Long) -> Long?): Long {
+    private fun removeAway(mailbox: String, uids: Set<Long>, unseen: Int, to: String?, done: String, undoable: Boolean = false, undoTo: () -> String? = { null }, call: suspend (Long) -> Long?): Long {
         val op = live.nextOp()
         if (uids.isEmpty()) return op
         live.emit(MailEvent.Removed(op, mailbox, uids, to, unseen))
@@ -165,7 +169,7 @@ class MailRepository(
             val moved = HashMap<Long, Long>()
             val refused = uids.filter { uid -> runCatching { call(uid) }.onSuccess { n -> if (n != null) moved[uid] = n }.onFailure { why = why ?: it }.isFailure }.toSet()
             if (refused.isEmpty()) {
-                val undo = if (undoable && to != null && moved.size == uids.size) UndoMove(from = mailbox, to = to, moved = moved) else null
+                val undo = if (undoable && to != null && moved.size == uids.size) UndoMove(from = mailbox, to = undoTo() ?: to, moved = moved) else null
                 live.emit(MailEvent.Confirmed(op, if (uids.size == 1) done else "$done: ${plural(uids.size)}", undo))
                 return@launch
             }
@@ -236,6 +240,20 @@ class MailRepository(
     /** The events the suite's calendar AI proposed from incoming mail; empty while its AI is off (the suite answers 404). */
     suspend fun calendarSuggestions(): List<hearth.android.core.api.CalendarSuggestion> =
         try { apiCall { client.api.calendarSuggestions() }.items } catch (e: ApiError) { if (e.isNotFound) emptyList() else throw e }
+
+    /** hearthd 0.124.0: calendar-suggestions answers one message's alone (`uid` + `mailbox`, or `message_id`). */
+    val filtersSuggestions: Boolean get() = index()[Abilities.Ids.CALENDAR_SUGGESTIONS]?.let { it.takes("uid") || it.takes("message_id") } == true
+
+    /** The proposals for one message (by uid + mailbox, else its Message-ID); null when this suite cannot filter. */
+    suspend fun calendarSuggestionsFor(mailbox: String, uid: Long, messageId: String? = null): List<hearth.android.core.api.CalendarSuggestion>? {
+        val a = index()[Abilities.Ids.CALENDAR_SUGGESTIONS] ?: return null
+        val byUid = a.takes("uid") && a.takes("mailbox")
+        val byId = a.takes("message_id") && !messageId.isNullOrBlank()
+        if (!byUid && !byId) return null
+        return try {
+            apiCall { if (byUid) client.api.calendarSuggestions(uid = uid, mailbox = mailbox) else client.api.calendarSuggestions(messageId = messageId) }.items
+        } catch (e: ApiError) { if (e.isNotFound) emptyList() else throw e }
+    }
 
     // ---- search ----
 

@@ -90,12 +90,14 @@ class HearthFiles(private val suite: Suite, private val http: OkHttpClient) {
      * `POST /api/v1/drive/upload`: the parts into the folder [folderId] (null: the top folder), with progress over
      * all bytes. The API takes 64 MB in one request; the caller splits bigger sets.
      */
-    suspend fun uploadToDrive(folderId: Long?, parts: List<UploadPart>, progress: Progress? = null): DriveUploadResult = withContext(Dispatchers.IO) {
+    suspend fun uploadToDrive(folderId: Long?, parts: List<UploadPart>, onConflict: String? = null, progress: Progress? = null): DriveUploadResult = withContext(Dispatchers.IO) {
         require(parts.isNotEmpty()) { "nothing to upload" }
         val total = parts.sumOf { if (it.size >= 0) it.size else 0L }
         var done = 0L
         val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
         if (folderId != null) multipart.addFormDataPart("id", folderId.toString()) else multipart.addFormDataPart("dir", "")
+        // hearthd 0.124.0: replace (the default) | rename | fail for a name already in the folder
+        onConflict?.let { multipart.addFormDataPart("on_conflict", it) }
         for (part in parts) {
             val body = StreamRequestBody(part) { n -> done += n; progress?.invoke(done, total) }
             multipart.addFormDataPart("file", part.fileName, body)

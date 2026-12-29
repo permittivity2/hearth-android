@@ -203,6 +203,8 @@ data class CalendarSettings(
  */
 @Serializable
 data class SuggestionSave(
+    /** hearthd 0.124.0: the calendar (slug) to save into; null: the suite's first, as before. */
+    val calendar: String? = null,
     val title: String? = null,
     val start: String? = null,
     val end: String? = null,
@@ -211,7 +213,7 @@ data class SuggestionSave(
     val description: String? = null,
 ) {
     companion object {
-        fun of(w: EventWrite) = SuggestionSave(title = w.title, start = w.start, end = w.end, location = w.location?.takeIf { it.isNotBlank() }, allDay = w.allDay, description = w.description?.takeIf { it.isNotBlank() })
+        fun of(w: EventWrite, withCalendar: Boolean = false) = SuggestionSave(calendar = w.calendar?.takeIf { withCalendar && it.isNotBlank() }, title = w.title, start = w.start, end = w.end, location = w.location?.takeIf { it.isNotBlank() }, allDay = w.allDay, description = w.description?.takeIf { it.isNotBlank() })
     }
 }
 

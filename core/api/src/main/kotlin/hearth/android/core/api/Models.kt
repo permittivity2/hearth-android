@@ -189,6 +189,10 @@ data class DriveItem(
     @SerialName("is_dir") val isDir: Boolean = false,
     val modified: String? = null,
     val created: String? = null,
+    /** An upload's finish (hearthd 0.124.0): the name asked for, and whether `on_conflict=rename` gave another one. */
+    @SerialName("requested_name") val requestedName: String? = null,
+    @Serializable(with = LooseBoolean::class) val renamed: Boolean = false,
+    @SerialName("on_conflict") val onConflict: String? = null,
 )
 
 @Serializable
@@ -272,7 +276,12 @@ data class DriveShareRequest(val id: Long, @SerialName("expires_days") val expir
 data class DriveShareResult(val ok: Boolean = true, val id: Long? = null, val token: String? = null, val url: String? = null, val notice: String? = null)
 
 @Serializable
-data class DriveUploadedItem(val id: Long? = null, val path: String? = null, val name: String? = null, val size: Long? = null)
+data class DriveUploadedItem(
+    val id: Long? = null, val path: String? = null, val name: String? = null, val size: Long? = null,
+    /** hearthd 0.124.0 (`on_conflict=rename`): the name asked for, and whether the suite gave the file another one. */
+    @SerialName("requested_name") val requestedName: String? = null,
+    @Serializable(with = LooseBoolean::class) val renamed: Boolean = false,
+)
 
 @Serializable
 data class DriveUploadResult(
@@ -381,7 +390,11 @@ data class MailChanges(val cursor: String? = null, val mailboxes: List<MailboxCh
 // ---- chunked uploads (`drive-upload-start|part|finish|cancel`, UpcomingAbilities) -------------------------------------
 
 @Serializable
-data class UploadStartRequest(@SerialName("parent_id") val parentId: Long? = null, val name: String, val size: Long, val sha256: String? = null)
+data class UploadStartRequest(@SerialName("parent_id") val parentId: Long? = null, val name: String, val size: Long, val sha256: String? = null, @SerialName("on_conflict") val onConflict: String? = null)
+
+/** drive-upload-finish's body (hearthd 0.124.0): the choice for a name already there, made at the finish. */
+@Serializable
+data class UploadFinishRequest(@SerialName("on_conflict") val onConflict: String? = null)
 
 @Serializable
 data class UploadStartResult(@SerialName("upload_id") val uploadId: String, @SerialName("part_size") val partSize: Long = 8L * 1024 * 1024, val expires: String? = null)

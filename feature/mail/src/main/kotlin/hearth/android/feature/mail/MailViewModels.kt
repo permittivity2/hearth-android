@@ -68,6 +68,8 @@ data class MailListState(
     val undo: UndoOffer? = null,
     /** A row an Undo put back: the list scrolls to it once. */
     val restored: Long? = null,
+    /** A read/unread or star change made by a swipe (0.12.0), offered back by the snackbar's Undo. */
+    val flip: FlipUndo? = null,
 ) {
     /** The rows the list shows: every row, or under Unread the unread ones (and those just read from here). */
     val shown: List<MailHeader> get() = if (unreadOnly && hits == null) items.filter { !it.flags.seen || it.uid in keptRead } else items
@@ -216,12 +218,59 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
 
     fun removed(uid: Long) { _state.update { s -> s.copy(items = s.items.filterNot { it.uid == uid }, total = (s.total - 1).coerceAtLeast(0)) } }
 
-    fun toggleFlag(header: MailHeader) {
-        val want = !header.flags.flagged
-        applyFlags(header.uid, flagged = want)
+    fun toggleFlag(header: MailHeader) = setFlagged(header.uid, !header.flags.flagged)
+
+    private fun setFlagged(uid: Long, want: Boolean) {
+        val mailbox = _state.value.mailbox
+        applyFlags(uid, flagged = want)
         viewModelScope.launch {
-            runCatching { repo.flag(_state.value.mailbox, header.uid, want) }.onFailure { e -> applyFlags(header.uid, flagged = !want); _state.update { it.copy(error = e.userMessage()) } }
+            runCatching { repo.flag(mailbox, uid, want) }.onFailure { e -> applyFlags(uid, flagged = !want); _state.update { it.copy(notice = "Could not ${if (want) "star" else "unstar"} it: ${e.userMessage()}") } }
         }
+    }
+
+    // ---- swipes (0.12.0): what each side does is the phone's choice (Settings > Swipe actions) ----
+
+    val swipeRight: SwipeKind get() = runCatching { repo.prefs.swipeRight() }.getOrDefault(SwipeKind.ARCHIVE)
+    val swipeLeft: SwipeKind get() = runCatching { repo.prefs.swipeLeft() }.getOrDefault(SwipeKind.TRASH)
+
+    /** Whether [kind] can be done on a row of the folder shown (no Archive inside the archive folder). */
+    fun swipeAllowed(kind: SwipeKind): Boolean = when (kind) {
+        SwipeKind.NONE -> false
+        SwipeKind.ARCHIVE -> _state.value.mailbox != archiveTarget
+        else -> true
+    }
+
+    /** True when a trash from the folder shown deletes for good (the Trash itself): never on a full swipe, and no Undo. */
+    val trashIsForGood: Boolean get() = _state.value.mailbox == trashFolder(_state.value.mailboxes)
+
+    /** A swipe's action on one row: said at once, confirmed or put back by the suite; Undo offered for each. */
+    fun swipe(kind: SwipeKind, h: MailHeader) {
+        val cur = _state.value.items.firstOrNull { it.uid == h.uid } ?: h
+        when (kind) {
+            SwipeKind.ARCHIVE -> archive(cur)
+            SwipeKind.TRASH -> trash(cur)
+            SwipeKind.READ -> {
+                val seen = !cur.flags.seen
+                if (seen) keep(cur.uid)   // under Unread, the row just read stays until the filter or folder changes
+                repo.setSeen(_state.value.mailbox, mapOf(cur.uid to cur.flags.seen), seen)
+                _state.update { it.copy(flip = FlipUndo(System.nanoTime(), if (seen) "Marked read" else "Marked unread", cur.uid, seen = !seen)) }
+            }
+            SwipeKind.FLAG -> {
+                val want = !cur.flags.flagged
+                setFlagged(cur.uid, want)
+                _state.update { it.copy(flip = FlipUndo(System.nanoTime(), if (want) "Starred" else "Star removed", cur.uid, flagged = !want)) }
+            }
+            SwipeKind.NONE -> Unit
+        }
+    }
+
+    fun flipShown(op: Long) { _state.update { if (it.flip?.op == op) it.copy(flip = null) else it } }
+
+    /** Undo of a read/unread or star swipe: the old state back, the same way (at once, then the suite). */
+    fun undoFlip(f: FlipUndo) {
+        val now = _state.value.items.firstOrNull { it.uid == f.uid }
+        f.seen?.let { seen -> repo.setSeen(_state.value.mailbox, mapOf(f.uid to (now?.flags?.seen ?: !seen)), seen) }
+        f.flagged?.let { setFlagged(f.uid, it) }
     }
 
     fun trash(header: MailHeader) = trashAll(listOf(header))
@@ -268,10 +317,16 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
 
     private var suggestions: Pair<Long, List<CalendarSuggestion>>? = null
 
-    /** The suite's calendar proposals, asked at most once in two minutes; none when the calendar's AI is off. */
-    private suspend fun suggestionsNow(): List<CalendarSuggestion> {
+    /**
+     * The suite's calendar proposals for one message: since hearthd 0.124.0 asked for that message alone (uid + folder);
+     * an older suite's whole list is asked at most once in two minutes. None when the calendar's AI is off.
+     */
+    private suspend fun suggestionsNow(mailbox: String? = null, uid: Long? = null, messageId: String? = null): List<CalendarSuggestion> {
+        if (actions.openEvent == null || !repo.hasSuggestions) return emptyList()
+        if (mailbox != null && uid != null && repo.filtersSuggestions)
+            runCatching { repo.calendarSuggestionsFor(mailbox, uid, messageId) }.getOrNull()?.let { return it }
         suggestions?.takeIf { System.currentTimeMillis() - it.first < 120_000 }?.let { return it.second }
-        val list = if (actions.openEvent != null && repo.hasSuggestions) runCatching { repo.calendarSuggestions() }.getOrDefault(emptyList()) else emptyList()
+        val list = runCatching { repo.calendarSuggestions() }.getOrDefault(emptyList())
         suggestions = System.currentTimeMillis() to list
         return list
     }
@@ -280,7 +335,8 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         if (_state.value.selecting) { select(h.uid); return }
         _state.update { it.toggleSelected(h.uid).copy(menuFor = h.uid, menuSuggestion = null) }
         if (actions.openEvent != null) viewModelScope.launch {
-            val found = MailToEvent.match(h, suggestionsNow(), mailbox = _state.value.mailbox)
+            val box = _state.value.mailbox
+            val found = MailToEvent.match(h, suggestionsNow(box, h.uid), mailbox = box)
             _state.update { if (it.menuFor == h.uid) it.copy(menuSuggestion = found) else it }
         }
     }
@@ -315,7 +371,7 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
         viewModelScope.launch {
             val m = runCatching { repo.read(mailbox, uid) }
             val h = headerOf(uid)
-            val sugg = known ?: h?.let { MailToEvent.match(it, suggestionsNow(), m.getOrNull()?.messageId, mailbox) }
+            val sugg = known ?: h?.let { MailToEvent.match(it, suggestionsNow(mailbox, uid, m.getOrNull()?.messageId), m.getOrNull()?.messageId, mailbox) }
             _state.update { it.copy(working = false) }
             when {
                 sugg != null -> open(MailToEvent.fromSuggestion(sugg, m.getOrNull()))

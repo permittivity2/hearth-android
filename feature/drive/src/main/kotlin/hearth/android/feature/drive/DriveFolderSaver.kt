@@ -9,8 +9,9 @@ import java.time.format.DateTimeFormatter
 
 /**
  * Files saved into a folder of the drive by its path (0.9.0, "Save to Drive" from a mail): the folders made where
- * missing (drive-mkdir, one level at a time from the top), a name already there numbered ("menu (2).pdf": the suite's
- * upload replaces a file of the same name, so the app never sends one), big files in parts (drive-upload-start...).
+ * missing (drive-mkdir, one level at a time from the top), a name already there numbered ("menu (2).pdf"), big files in
+ * parts (drive-upload-start...). Since 0.12.0 the suite numbers it (`on_conflict=rename`, hearthd 0.124.0); against an
+ * older suite, whose upload replaces a file of the same name, the app numbers it before sending.
  */
 class DriveFolderSaver(private val repo: DriveRepository) {
     data class Saved(val id: Long?, val name: String, val folderId: Long?, val folder: String)
@@ -33,8 +34,14 @@ class DriveFolderSaver(private val repo: DriveRepository) {
     /** Saves [file] as [name] (numbered when taken) into the folder at [path]. */
     suspend fun save(path: String, name: String, mime: String?, file: File, progress: Progress? = null): Saved {
         val folderId = ensureFolder(path)
-        val listing = repo.list(folderId)
-        val unique = if (listing.truncated) stamped(uniqueName(name, listing.items.map { it.name })) else uniqueName(name, listing.items.map { it.name })
+        val big = file.length() > hearth.android.core.api.UpcomingAbilities.SINGLE_UPLOAD_LIMIT
+        // hearthd 0.124.0: the suite numbers a taken name itself (on_conflict=rename), at the moment it writes -- no
+        // race with another upload; an older suite replaces, so the app lists the folder and numbers the name first
+        val suiteRenames = if (big) repo.chunkedUploadsRename else repo.uploadsRename
+        val unique = if (suiteRenames) safe(name) else {
+            val listing = repo.list(folderId)
+            if (listing.truncated) stamped(uniqueName(name, listing.items.map { it.name })) else uniqueName(name, listing.items.map { it.name })
+        }
         val part = UploadPart(unique, mime, file.length()) { file.inputStream() }
         return if (repo.needsChunks(part)) {
             val item = repo.uploadChunked(folderId, part, progress)

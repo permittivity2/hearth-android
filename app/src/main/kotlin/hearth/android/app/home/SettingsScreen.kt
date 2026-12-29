@@ -76,6 +76,9 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
     var folderDialog by remember { mutableStateOf(false) }
     var sendersDialog by remember { mutableStateOf(false) }
     var attachmentFolder by remember(acct.baseDomain) { mutableStateOf(acct.mailPrefs.attachmentFolder()) }
+    var swipeDialog by remember { mutableStateOf(false) }
+    var swipeRight by remember { mutableStateOf(acct.mailPrefs.swipeRight()) }
+    var swipeLeft by remember { mutableStateOf(acct.mailPrefs.swipeLeft()) }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }, actions = { invites?.let { hearth.android.core.ui.InviteAction(it) } }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -111,6 +114,8 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
                 SectionLabel("Mail on this phone")
                 if (index.hasDrive) ListRow("Attachment folder: $attachmentFolder", subtitle = "Where Save to Drive puts a mail's attachments in your drive (made when missing; a name already there gets a number).",
                     modifier = Modifier.clickable { folderDialog = true }.testTag("settings-attachment-folder"))
+                ListRow("Swipe actions: right ${swipeRight.label.lowercase()}, left ${swipeLeft.label.lowercase()}", subtitle = "What a swipe on a message in the list does. Stop part way to be asked; swipe across to do it at once (with Undo).",
+                    modifier = Modifier.clickable { swipeDialog = true }.testTag("settings-swipe"))
                 val senders = acct.mailPrefs.imageSenders()
                 ListRow(if (senders.isEmpty()) "Remote images: asked each time" else "Remote images load from ${senders.size} sender${if (senders.size == 1) "" else "s"}",
                     subtitle = "A mail's remote images stay hidden until you load them (they tell the sender you read it); \"Always show images\" adds a sender here.",
@@ -163,6 +168,7 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
         }
     }
     if (folderDialog) AttachmentFolderDialog(acct, current = attachmentFolder, onDone = { p -> if (p != null) { acct.mailPrefs.setAttachmentFolder(p); attachmentFolder = acct.mailPrefs.attachmentFolder() }; folderDialog = false })
+    if (swipeDialog) SwipeActionsDialog(swipeRight, swipeLeft, onDone = { r, l -> if (r != null && l != null) { acct.mailPrefs.setSwipe(r, l); swipeRight = acct.mailPrefs.swipeRight(); swipeLeft = acct.mailPrefs.swipeLeft() }; swipeDialog = false })
     if (sendersDialog) ImageSendersDialog(acct.mailPrefs, onDone = { sendersDialog = false })
     if (confirmSignOut) ConfirmDialog("Sign out?", "The app's tokens are revoked at ${session?.baseDomain} and forgotten here, with this account's copy of the lists and its outbox. Nothing of your mail, files or notes is on this phone except what you downloaded.", "Sign out",
         onConfirm = { confirmSignOut = false; scope.launch { graph.detach(acct.baseDomain) } }, onDismiss = { confirmSignOut = false }, destructive = true)
@@ -250,5 +256,38 @@ fun ImageSendersDialog(prefs: hearth.android.app.MailPrefsStore, onDone: () -> U
             }
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = onDone) { Text("Done") } },
+    )
+}
+
+/**
+ * Swipe actions (0.12.0): what a swipe to the right and to the left does on a row of the mail list -- Archive, Trash,
+ * Read / unread, Star / unstar or nothing. The phone's choice, the same for every attached account. Defaults: right
+ * Archive, left Trash (as on iOS).
+ */
+@Composable
+fun SwipeActionsDialog(right: hearth.android.feature.mail.SwipeKind, left: hearth.android.feature.mail.SwipeKind, onDone: (hearth.android.feature.mail.SwipeKind?, hearth.android.feature.mail.SwipeKind?) -> Unit) {
+    var r by remember { mutableStateOf(right) }
+    var l by remember { mutableStateOf(left) }
+    @Composable
+    fun Choices(title: String, value: hearth.android.feature.mail.SwipeKind, tag: String, onPick: (hearth.android.feature.mail.SwipeKind) -> Unit) {
+        Text(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp))
+        hearth.android.feature.mail.SwipeKind.entries.forEach { k ->
+            Row(Modifier.fillMaxWidth().clickable { onPick(k) }.testTag("$tag-${k.key}"), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.RadioButton(selected = value == k, onClick = { onPick(k) })
+                Text(k.label)
+            }
+        }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { onDone(null, null) },
+        title = { Text("Swipe actions") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Choices("Swipe right", r, "swipe-right") { r = it }
+                Choices("Swipe left", l, "swipe-left") { l = it }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onDone(r, l) }, modifier = Modifier.testTag("swipe-save")) { Text("Save") } },
+        dismissButton = { Row { androidx.compose.material3.TextButton(onClick = { onDone(hearth.android.feature.mail.SwipeKind.ARCHIVE, hearth.android.feature.mail.SwipeKind.TRASH) }) { Text("Default") }; androidx.compose.material3.TextButton(onClick = { onDone(null, null) }) { Text("Cancel") } } },
     )
 }

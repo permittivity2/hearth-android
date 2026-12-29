@@ -27,6 +27,11 @@ class MailPrefsStore(private val prefs: SharedPreferences, private val baseDomai
     override fun attachmentFolder() = MailPrefs.cleanFolder(prefs.getString(k("attfolder"), null))
     override fun setAttachmentFolder(path: String) { prefs.edit().putString(k("attfolder"), MailPrefs.cleanFolder(path)).apply() }
 
+    // the swipe actions are the phone's (one hand, one habit): kept without the base domain, so every account has them
+    override fun swipeRight() = hearth.android.feature.mail.SwipeKind.of(prefs.getString("swipe|right", null), hearth.android.feature.mail.SwipeKind.ARCHIVE)
+    override fun swipeLeft() = hearth.android.feature.mail.SwipeKind.of(prefs.getString("swipe|left", null), hearth.android.feature.mail.SwipeKind.TRASH)
+    override fun setSwipe(right: hearth.android.feature.mail.SwipeKind, left: hearth.android.feature.mail.SwipeKind) { prefs.edit().putString("swipe|right", right.key).putString("swipe|left", left.key).commit() }
+
     /** The senders whose images load (Settings lists them). */
     fun imageSenders(): List<String> = prefs.getStringSet(k("images"), emptySet()).orEmpty().sorted()
 

@@ -56,6 +56,13 @@ class MailLive(val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Disp
     fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
 }
 
+/** A swipe's read/unread or star change (0.12.0), offered back: [seen]/[flagged] are the values Undo puts back. */
+data class FlipUndo(val op: Long, val text: String, val uid: Long, val seen: Boolean? = null, val flagged: Boolean? = null)
+
+/** The Trash by its role, else a folder named Trash; null when the account has none yet (the suite makes it on the first trash). */
+fun trashFolder(mailboxes: List<Mailbox>): String? =
+    mailboxes.firstOrNull { it.role.equals("trash", ignoreCase = true) }?.name ?: mailboxes.firstOrNull { it.name.equals("Trash", ignoreCase = true) }?.name
+
 /** Where Archive goes: the folder the server flags as the archive, else one named Archive (the suite makes it on the first move). */
 fun archiveFolder(mailboxes: List<Mailbox>): String =
     mailboxes.firstOrNull { it.role.equals("archive", ignoreCase = true) }?.name

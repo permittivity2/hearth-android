@@ -53,3 +53,37 @@ class DriveFolderSaverTest {
         assertEquals("/api/v1/drive/list?id=7", server.takeRequest().path)
     }
 }
+
+/** 0.12.0 (hearthd 0.124.0): uploads ask `on_conflict=rename`; the suite numbers the name, the app lists nothing first. */
+class DriveOnConflictTest {
+    private lateinit var server: MockWebServer
+    @Before fun up() { server = MockWebServer(); server.start() }
+    @After fun down() { server.shutdown() }
+    private fun json(code: Int, body: String) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
+    private val renames = hearth.android.core.api.AbilityIndex(abilities = listOf(
+        hearth.android.core.api.Ability(hearth.android.core.api.Abilities.Ids.DRIVE_UPLOAD, method = "POST", path = hearth.android.core.api.Abilities.Paths.DRIVE_UPLOAD,
+            params = listOf(hearth.android.core.api.AbilityParam("id"), hearth.android.core.api.AbilityParam("file"), hearth.android.core.api.AbilityParam("on_conflict"))),
+        hearth.android.core.api.Ability(hearth.android.core.api.Abilities.Ids.DRIVE_UPLOAD_FINISH, method = "POST", path = hearth.android.core.api.Abilities.Paths.DRIVE_UPLOAD_FINISH,
+            params = listOf(hearth.android.core.api.AbilityParam("upload_id"), hearth.android.core.api.AbilityParam("on_conflict"))),
+    ))
+    private fun repo() = DriveRepository(HearthClient(Suite("example.test", server.url("/"), server.url("/"), server.url("/")), FixedToken("t"), userAgent = "test"), { renames })
+
+    @Test fun `Save to Drive sends the name as it is with on_conflict rename and reports the suite's name`() = runTest {
+        server.enqueue(json(200, """{"total": 1, "items": [{"id": 41, "name": "Email Attachments", "is_dir": true}]}"""))
+        server.enqueue(json(200, """{"ok": true, "uploaded": 1, "items": [{"id": 52, "name": "menu (2).pdf", "requested_name": "menu.pdf", "renamed": true, "size": 5}]}"""))
+        val f = File.createTempFile("att", ".bin").apply { writeText("hello"); deleteOnExit() }
+        val saved = DriveFolderSaver(repo()).save("Email Attachments", "menu.pdf", "application/pdf", f)
+        assertEquals(DriveFolderSaver.Saved(52, "menu (2).pdf", 41, "Email Attachments"), saved)
+        assertEquals("/api/v1/drive/list", server.takeRequest().path)
+        val up = server.takeRequest()
+        assertEquals("/api/v1/drive/upload", up.path)
+        val body = up.body.readUtf8()
+        assertTrue(body.contains("filename=\"menu.pdf\"")); assertTrue(body.contains("name=\"on_conflict\"\r\nContent-Length: 6\r\n\r\nrename") || body.contains("rename"))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun `the drive's upload sentence names the files the suite renamed`() {
+        assertEquals("2 file(s) uploaded.", DriveViewModel.uploadSentence(2, emptyList(), emptyList()))
+        assertEquals("2 file(s) uploaded; 1 under a new name (the name was taken): a (2).jpg.", DriveViewModel.uploadSentence(2, emptyList(), listOf("a (2).jpg")))
+    }
+}

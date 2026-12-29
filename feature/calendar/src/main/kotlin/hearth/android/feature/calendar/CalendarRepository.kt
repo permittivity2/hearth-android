@@ -100,12 +100,15 @@ class CalendarRepository(
      * event is recorded against the mail it came from and leaves the pending list. Online only; the copy follows by sync.
      */
     suspend fun saveSuggestion(token: String, w: EventWrite) {
-        apiCall { api.saveSuggestion(token, SuggestionSave.of(w)) }
+        apiCall { api.saveSuggestion(token, SuggestionSave.of(w, withCalendar = savesSuggestionToCalendar)) }
         syncSoon()
     }
 
     /** Whether the suite saves an edited proposal (save-suggestion takes the fields since hearthd 0.122.0). */
     val savesEditedSuggestions: Boolean get() = index[hearth.android.core.api.Abilities.Ids.SAVE_SUGGESTION]?.takes("start") == true
+
+    /** Whether save-suggestion takes the calendar the person picked (hearthd 0.124.0); before, it saved into the first. */
+    val savesSuggestionToCalendar: Boolean get() = index[hearth.android.core.api.Abilities.Ids.SAVE_SUGGESTION]?.takes("calendar") == true
 
     suspend fun create(w: EventWrite): EventRow {
         val cals = store.calendars()

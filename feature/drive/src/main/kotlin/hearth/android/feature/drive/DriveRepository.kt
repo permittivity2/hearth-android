@@ -56,7 +56,17 @@ class DriveRepository(private val client: HearthClient, private val index: () ->
     suspend fun stream(id: Long, into: OutputStream, progress: Progress? = null): DownloadInfo = apiCall { client.files.downloadDriveFile(id, into, progress) }
 
     /** One multipart request (`drive-upload`), parts up to 64 MB together; the caller splits bigger sets. */
-    suspend fun upload(folderId: Long?, parts: List<UploadPart>, progress: Progress? = null): DriveUploadResult = apiCall { client.files.uploadToDrive(folderId, parts, progress) }
+    suspend fun upload(folderId: Long?, parts: List<UploadPart>, progress: Progress? = null): DriveUploadResult =
+        apiCall { client.files.uploadToDrive(folderId, parts, onConflict = if (uploadsRename) "rename" else null, progress = progress) }
+
+    /**
+     * hearthd 0.124.0: the uploads take `on_conflict`, and the app always asks `rename` -- a name already in the folder
+     * becomes "name (2).ext" on the suite, so two phones (or a phone and the page) never overwrite each other. An older
+     * suite replaces a same-named file: Save to Drive then numbers the name itself ([DriveFolderSaver]).
+     */
+    val uploadsRename: Boolean get() = index()[hearth.android.core.api.Abilities.Ids.DRIVE_UPLOAD]?.takes("on_conflict") == true
+    /** The same for an upload in parts (start and finish take it). */
+    val chunkedUploadsRename: Boolean get() = index()[hearth.android.core.api.Abilities.Ids.DRIVE_UPLOAD_FINISH]?.takes("on_conflict") == true
 
     /** Whether the suite has the chunked upload (`drive-upload-start` and friends). */
     val hasChunkedUploads: Boolean get() = index().hasChunkedUploads
@@ -71,7 +81,8 @@ class DriveRepository(private val client: HearthClient, private val index: () ->
     suspend fun uploadChunked(folderId: Long?, part: UploadPart, progress: Progress? = null): DriveItem {
         if (!hasChunkedUploads) throw ApiError(0, tooBig(part))
         val sha = client.files.sha256Of(part)
-        val start = apiCall { client.api.driveUploadStart(UploadStartRequest(parentId = folderId, name = part.fileName, size = part.size, sha256 = sha)) }
+        val rename = chunkedUploadsRename
+        val start = apiCall { client.api.driveUploadStart(UploadStartRequest(parentId = folderId, name = part.fileName, size = part.size, sha256 = sha, onConflict = if (rename) "rename" else null)) }
         val partSize = start.partSize.coerceIn(256 * 1024, 64L * 1024 * 1024).toInt()
         try {
             var sent = 0L
@@ -87,7 +98,7 @@ class DriveRepository(private val client: HearthClient, private val index: () ->
                     progress?.invoke(sent, part.size)
                 }
             }
-            return apiCall { client.api.driveUploadFinish(start.uploadId) }
+            return apiCall { client.api.driveUploadFinish(start.uploadId, hearth.android.core.api.UploadFinishRequest(onConflict = if (rename) "rename" else null)) }
         } catch (e: Throwable) {
             runCatching { client.api.driveUploadCancel(start.uploadId) }
             throw e

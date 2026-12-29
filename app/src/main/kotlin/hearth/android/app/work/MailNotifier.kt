@@ -34,6 +34,7 @@ class MailNotifier(private val context: Context) {
      * The new messages of one account: one notification each, grouped under a summary per account; each names the
      * account ([address]) so two suites' mail is told apart, and tapping one switches to that account and opens it.
      */
+    @android.annotation.SuppressLint("MissingPermission") // allowed() checks POST_NOTIFICATIONS first
     fun notify(baseDomain: String, address: String, messages: List<NewMessage>) {
         if (messages.isEmpty() || !allowed()) return
         val group = groupOf(baseDomain)

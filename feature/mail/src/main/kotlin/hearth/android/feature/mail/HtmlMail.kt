@@ -130,17 +130,37 @@ object HtmlMail {
         return attachments.firstOrNull { a -> a.contentId?.trim('<', '>')?.equals(id, ignoreCase = true) == true }
     }
 
-    /** Attachments the HTML shows in place (named by `cid:`): left out of the list under the message. */
-    fun shownInline(prepared: Prepared?, attachments: List<MailAttachment>): Set<Int> =
-        if (prepared == null) emptySet() else attachments.filter { a -> a.contentId?.trim('<', '>')?.let { id -> prepared.cids.any { it.equals(id, true) } } == true }.map { it.index }.toSet()
+    /**
+     * Whether the suite says itself which parts are inline (hearthd 0.124.0: `inline` on every attachment, true for a
+     * part marked inline, one inside multipart/related with a Content-ID, or one the HTML names by `cid:`).
+     */
+    fun serverMarksInline(attachments: List<MailAttachment>): Boolean = attachments.any { it.inline != null }
+
+    /** The suite's single rule (0.12.0): a part is shown in place, never listed, when it is `inline` and has a `content_id`. */
+    fun isInlinePart(a: MailAttachment): Boolean = a.inline == true && !a.contentId.isNullOrBlank()
 
     /**
-     * The image parts a text-only answer leaves as attachments that were inline in the mail: an image without a file
-     * name (the suite calls it `part-N`) or marked inline. Shown under the text as pictures (and kept in the list).
+     * Attachments the HTML shows in place: left out of the list under the message. Since hearthd 0.124.0 the suite's
+     * `inline` + `content_id` say it; an older suite's answer is read by the app's own look for `cid:` in the HTML.
      */
-    fun inlineImages(m: MailMessage, maxBytes: Long = 8L * 1024 * 1024): List<MailAttachment> =
-        if (showsHtml(m)) emptyList() else m.attachments.filter { a ->
+    fun shownInline(prepared: Prepared?, attachments: List<MailAttachment>): Set<Int> = when {
+        prepared == null -> emptySet()
+        serverMarksInline(attachments) -> attachments.filter { isInlinePart(it) }.map { it.index }.toSet()
+        else -> attachments.filter { a -> a.contentId?.trim('<', '>')?.let { id -> prepared.cids.any { it.equals(id, true) } } == true }.map { it.index }.toSet()
+    }
+
+    /**
+     * The image parts drawn under the text when the message shows as text (no HTML, or the HTML could not be shown):
+     * the suite's inline parts (0.124.0), or on an older suite an image without a file name (`part-N`) or marked
+     * inline. They are left out of the list too ([shownUnderText]).
+     */
+    fun inlineImages(m: MailMessage, maxBytes: Long = 8L * 1024 * 1024, htmlShown: Boolean = showsHtml(m)): List<MailAttachment> =
+        if (htmlShown) emptyList() else m.attachments.filter { a ->
             a.type?.startsWith("image/", ignoreCase = true) == true && (a.size ?: 0) <= maxBytes &&
-                (a.inline == true || a.name.isNullOrBlank() || Regex("^part-\\d+$").matches(a.name.orEmpty()))
+                (if (serverMarksInline(m.attachments)) isInlinePart(a) else (a.inline == true || a.name.isNullOrBlank() || Regex("^part-\\d+$").matches(a.name.orEmpty())))
         }
+
+    /** The inline images drawn under the text: with the suite's rule they are not listed again (an older suite's stay listed, as before). */
+    fun shownUnderText(m: MailMessage, htmlShown: Boolean): Set<Int> =
+        if (!serverMarksInline(m.attachments)) emptySet() else inlineImages(m, htmlShown = htmlShown).map { it.index }.toSet()
 }
