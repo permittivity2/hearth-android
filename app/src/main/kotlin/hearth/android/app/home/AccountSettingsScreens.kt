@@ -264,7 +264,8 @@ class IdentitiesViewModel(private val src: AccountSettingsSource, private val pa
     fun changed(row: IdentityRow) {
         _state.update { s ->
             val items = s.items.map { if (it.id == row.id) row else if (row.default) it.copy(default = false) else it }
-            s.copy(items = if (items.any { it.id == row.id }) items else listOf(row) + items)
+            val known = s.items.any { it.id == row.id }
+            s.copy(items = if (known) items else listOf(row) + items, total = if (known) s.total else s.total + 1)
         }
     }
     fun removed(id: Long) { _state.update { s -> s.copy(items = s.items.filterNot { it.id == id }, total = (s.total - 1).coerceAtLeast(0)) } }
@@ -292,7 +293,7 @@ fun IdentitiesScreen(vm: IdentitiesViewModel, onBack: () -> Unit, onOpen: (Ident
                 state.loading && state.items.isEmpty() -> LoadingBox(label = "Asking the suite")
                 state.items.isEmpty() -> EmptyState(if (state.query.isBlank()) "No identities" else "No identity matches \"${state.query}\"")
                 else -> LazyColumn(Modifier.fillMaxSize().testTag("identity-list"), state = list) {
-                    item { Text("${state.total} identities" + if (state.items.size < state.total) ", ${state.items.size} shown" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp)) }
+                    item { Text("${state.total} " + (if (state.total == 1) "identity" else "identities") + if (state.items.size < state.total) ", ${state.items.size} shown" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp)) }
                     items(state.items, key = { it.id }) { r ->
                         Row(Modifier.fillMaxWidth().clickable { onOpen(r) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
