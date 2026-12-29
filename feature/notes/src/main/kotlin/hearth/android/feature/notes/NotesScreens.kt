@@ -120,10 +120,10 @@ fun NotesListScreen(repo: NotesRepository, onOpen: (Long) -> Unit, onNew: () -> 
 /** Read a note; Edit turns the same screen into the editor. A null [id] starts a new note in the editor. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NoteScreen(repo: NotesRepository, id: Long?, onBack: () -> Unit) {
+fun NoteScreen(repo: NotesRepository, id: Long?, onBack: () -> Unit, startEditing: Boolean = false) {
     val vm: NoteViewModel = viewModel(key = "note/$id", factory = viewModelFactory { initializer { NoteViewModel(repo, id) } })
     val state by vm.state.collectAsStateWithLifecycle()
-    var editing by rememberSaveable { mutableStateOf(id == null) }
+    var editing by rememberSaveable { mutableStateOf(id == null || startEditing) }
     var title by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf("") }
     var seeded by rememberSaveable { mutableStateOf(false) }

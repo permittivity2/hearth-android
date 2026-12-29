@@ -47,6 +47,8 @@ class MailRepository(
     /** The account's own address as the app knows it (the default From); null when not known. */
     val account: () -> String? = { null },
     book: IdentityBook? = null,
+    /** What the screens remember for this account on the phone (0.9.0): the list's filter, image senders, the attachment folder. */
+    val prefs: MailPrefs = InMemoryMailPrefs(),
 ) {
     /** The From menu's list, asked once per account (the app hands the account's own book in, so it outlives a screen). */
     val identities: IdentityBook = book ?: IdentityBook { if (index().hasMailIdentities) apiCall { client.api.mailIdentities() } else null }
@@ -184,6 +186,14 @@ class MailRepository(
 
     suspend fun changes(since: String?, mailboxes: List<String>): MailChanges =
         apiCall { client.api.mailChanges(since = since, mailboxes = mailboxes.joinToString(",").takeIf { it.isNotBlank() }) }
+
+    // ---- the calendar's AI proposals (the long press's "Edit calendar entry") ----
+
+    val hasSuggestions: Boolean get() = index().has(Abilities.Ids.CALENDAR_SUGGESTIONS)
+
+    /** The events the suite's calendar AI proposed from incoming mail; empty while its AI is off (the suite answers 404). */
+    suspend fun calendarSuggestions(): List<hearth.android.core.api.CalendarSuggestion> =
+        try { apiCall { client.api.calendarSuggestions() }.items } catch (e: ApiError) { if (e.isNotFound) emptyList() else throw e }
 
     // ---- search ----
 

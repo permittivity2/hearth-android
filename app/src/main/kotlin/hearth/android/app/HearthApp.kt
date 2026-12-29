@@ -105,7 +105,11 @@ class AccountGraph internal constructor(
     val identityBook = hearth.android.feature.mail.IdentityBook {
         if (_index.value.hasMailIdentities) hearth.android.core.api.apiCall { client().api.mailIdentities() } else null
     }
-    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive, account = { _address.value.takeIf { '@' in it } }, book = identityBook)
+    /** What the mail screens remember for this account on the phone (0.9.0). */
+    val mailPrefs: MailPrefsStore by lazy { MailPrefsStore(app.getSharedPreferences("hearth-mail-prefs", android.content.Context.MODE_PRIVATE), baseDomain) }
+    val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive, account = { _address.value.takeIf { '@' in it } }, book = identityBook, prefs = mailPrefs)
+    /** Save to Drive's bridge (0.9.0). */
+    val driveSaver: AppDriveSaver by lazy { AppDriveSaver({ drive }, app.cacheDir) }
     val drive: DriveRepository get() = DriveRepository(client(), { _index.value }, driveCache)
     val notes: NotesRepository get() = NotesRepository(client(), notesCache)
     val chat: ChatRepository get() = ChatRepository.stub { _index.value }
@@ -147,6 +151,13 @@ class AccountGraph internal constructor(
         return idx
     }
 
+    /** The account answer again (Settings' space bars want a fresh count); kept for the next cold start. */
+    suspend fun refreshAccount(): Account? {
+        val a = runCatching { hearth.android.core.api.apiCall { client().api.account() } }.getOrNull() ?: return null
+        learnt(a); indexPrefs.edit().putString("account.$baseDomain", HearthJson.encodeToString(Account.serializer(), a)).apply()
+        return a
+    }
+
     private fun learnt(a: Account) {
         _account.value = a
         if (a.email.isNotBlank()) {
@@ -162,6 +173,7 @@ class AccountGraph internal constructor(
         runCatching { inviteScope.cancel() }
         runCatching { cache.delete() }
         runCatching { Pim.purge(app, baseDomain) }
+        runCatching { mailPrefs.forget() }
         indexPrefs.edit().remove("index.$baseDomain").remove("account.$baseDomain").apply()
     }
 

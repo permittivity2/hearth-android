@@ -52,16 +52,23 @@ fun NavGraphBuilder.mailGraph(
     onSuitePage: ((String) -> Unit)? = null,
     /** Settings' block list. */
     onManageBlocked: (() -> Unit)? = null,
+    /** Save to Drive (0.9.0); null without a drive. */
+    driveSaver: DriveSaver? = null,
+    /** A drive folder opened after a save (its id, null the top; its name). */
+    onOpenDriveFolder: ((Long?, String) -> Unit)? = null,
+    /** The long press's Add to Notes and calendar entry (0.9.0). */
+    actions: MessageActions = MessageActions(),
 ) {
     composable(MailRoutes.LIST) {
-        MailListScreen(repo, onOpen = { mailbox, uid -> nav.navigate(MailRoutes.message(mailbox, uid)) }, onCompose = { nav.navigate(MailRoutes.compose()) }, onOutbox = { nav.navigate(MailRoutes.OUTBOX) }, accountControl = accountControl, invites = invites)
+        MailListScreen(repo, onOpen = { mailbox, uid -> nav.navigate(MailRoutes.message(mailbox, uid)) }, onCompose = { nav.navigate(MailRoutes.compose()) }, onOutbox = { nav.navigate(MailRoutes.OUTBOX) }, accountControl = accountControl, invites = invites, actions = actions)
     }
     composable(MailRoutes.OUTBOX) { OutboxScreen(repo, onBack = { nav.popBackStack() }, enqueueSend = enqueueSend, onEdit = { seed -> nav.navigate(MailRoutes.compose(seed)) }) }
     composable(MailRoutes.MESSAGE, arguments = listOf(navArgument("mailbox") { type = NavType.StringType }, navArgument("uid") { type = NavType.LongType })) { entry ->
         val mailbox = entry.arguments?.getString("mailbox") ?: "INBOX"
         val uid = entry.arguments?.getLong("uid") ?: 0L
         MessageScreen(repo, downloader, mailbox, uid, onBack = { nav.popBackStack() }, onReply = { seed -> nav.navigate(MailRoutes.compose(seed)) }, onOpenFile = onOpenFile,
-            onView = onViewAttachment?.let { v -> { a -> v(mailbox, uid, a) } }, onAddToCalendar = onAddToCalendar, onSuitePage = onSuitePage, onManageBlocked = onManageBlocked)
+            onView = onViewAttachment?.let { v -> { a -> v(mailbox, uid, a) } }, onAddToCalendar = onAddToCalendar, onSuitePage = onSuitePage, onManageBlocked = onManageBlocked,
+            driveSaver = driveSaver, onOpenDriveFolder = onOpenDriveFolder)
     }
     composable(MailRoutes.COMPOSE, arguments = listOf("to", "cc", "subject", "text", "inReplyTo", "from", "draftUid", "bcc", "chosen").map { navArgument(it) { type = NavType.StringType; defaultValue = "" } }) { entry ->
         val a = entry.arguments

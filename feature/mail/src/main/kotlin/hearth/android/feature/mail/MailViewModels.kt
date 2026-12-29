@@ -2,6 +2,7 @@ package hearth.android.feature.mail
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import hearth.android.core.api.CalendarSuggestion
 import hearth.android.core.api.Downloader
 import hearth.android.core.api.MailAttachment
 import hearth.android.core.api.MailHeader
@@ -45,15 +46,48 @@ data class MailListState(
     val selected: Set<Long> = emptySet(),
     /** Moves and deletions said at once and not yet confirmed by the suite (MailLive). */
     val pending: Map<Long, PendingRemoval> = emptyMap(),
+    /**
+     * The All | Unread filter (0.9.0), kept per folder and account. The suite's mail-list has no unread filter
+     * (hearthd 0.120.1: `q` searches words), so it filters what the phone has: the loaded pages and its copy.
+     */
+    val unreadOnly: Boolean = false,
+    /** Rows read while the Unread filter is on (opened from it): they stay until the filter or the folder changes. */
+    val keptRead: Set<Long> = emptySet(),
+    /** The row whose long-press menu is open (0.9.0), and the suite's calendar proposal for it once asked. */
+    val menuFor: Long? = null,
+    val menuSuggestion: CalendarSuggestion? = null,
+    /** A note just made from a message: the snackbar offers to open it. */
+    val noteMade: Long? = null,
+    /** A message being read for a note or an event ("Reading the message"). */
+    val working: Boolean = false,
 ) {
+    /** The rows the list shows: every row, or under Unread the unread ones (and those just read from here). */
+    val shown: List<MailHeader> get() = if (unreadOnly && hits == null) items.filter { !it.flags.seen || it.uid in keptRead } else items
+    /** Under Unread, older pages are asked for by themselves until this many rows are on the phone; then a button. */
+    val autoLoadsMore: Boolean get() = !unreadOnly || items.size < UNREAD_AUTOLOAD_ROWS
+
     val selecting: Boolean get() = selected.isNotEmpty()
     val canLoadMore: Boolean get() = next != null && !loadingMore && !loading && hits == null
     val current: Mailbox? get() = mailboxes.firstOrNull { it.name == mailbox }
     val searching: Boolean get() = query.isNotBlank()
+
+    companion object { const val UNREAD_AUTOLOAD_ROWS = 600 }
 }
 
-class MailListViewModel(private val repo: MailRepository, initialMailbox: String = "INBOX") : ViewModel() {
-    private val _state = MutableStateFlow(MailListState(mailbox = initialMailbox))
+/**
+ * What a message can become elsewhere in the app (0.9.0, the long press): a note, a calendar entry. Each null when the
+ * suite (or the app) has no such tab.
+ */
+class MessageActions(
+    /** Makes a note (notes-create) and answers its id. */
+    val createNote: (suspend (title: String, body: String) -> Long)? = null,
+    val openNote: (id: Long, edit: Boolean) -> Unit = { _, _ -> },
+    /** The new-event form, filled in; nothing is saved until Save. */
+    val openEvent: ((EventPrefill) -> Unit)? = null,
+)
+
+class MailListViewModel(private val repo: MailRepository, initialMailbox: String = "INBOX", private val actions: MessageActions = MessageActions()) : ViewModel() {
+    private val _state = MutableStateFlow(MailListState(mailbox = initialMailbox, unreadOnly = runCatching { repo.prefs.unreadOnly(initialMailbox) }.getOrDefault(false)))
     val state: StateFlow<MailListState> = _state.asStateFlow()
     private var loadJob: Job? = null
 
@@ -135,9 +169,21 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
 
     fun openMailbox(name: String) {
         if (name == _state.value.mailbox) return
-        _state.update { it.copy(mailbox = name, items = emptyList(), next = null, query = "", hits = null, fetchedAt = null, fromCache = false, error = null, selected = emptySet()) }
+        _state.update { it.copy(mailbox = name, items = emptyList(), next = null, query = "", hits = null, fetchedAt = null, fromCache = false, error = null, selected = emptySet(),
+            unreadOnly = runCatching { repo.prefs.unreadOnly(name) }.getOrDefault(false), keptRead = emptySet()) }
         openFromCacheThenRefresh()
     }
+
+    /** All or Unread (0.9.0): kept for this folder of this account. */
+    fun setUnreadOnly(on: Boolean) {
+        val s = _state.value
+        if (s.unreadOnly == on) return
+        runCatching { repo.prefs.setUnreadOnly(s.mailbox, on) }
+        _state.update { it.copy(unreadOnly = on, keptRead = emptySet()) }
+    }
+
+    /** A row opened from the Unread view stays there, read, until the filter or the folder changes. */
+    fun keep(uid: Long) { if (_state.value.unreadOnly) _state.update { it.copy(keptRead = it.keptRead + uid) } }
 
     fun search(q: String) {
         _state.update { it.copy(query = q, hits = if (q.isBlank()) null else it.hits) }
@@ -188,6 +234,72 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
     }
 
     fun clearNotice() { _state.update { it.copy(notice = null) } }
+
+    // ---- the long press (0.9.0): the row is selected as before, and a menu offers the message's other lives ----
+
+    private var suggestions: Pair<Long, List<CalendarSuggestion>>? = null
+
+    /** The suite's calendar proposals, asked at most once in two minutes; none when the calendar's AI is off. */
+    private suspend fun suggestionsNow(): List<CalendarSuggestion> {
+        suggestions?.takeIf { System.currentTimeMillis() - it.first < 120_000 }?.let { return it.second }
+        val list = if (actions.openEvent != null && repo.hasSuggestions) runCatching { repo.calendarSuggestions() }.getOrDefault(emptyList()) else emptyList()
+        suggestions = System.currentTimeMillis() to list
+        return list
+    }
+
+    fun longPress(h: MailHeader) {
+        if (_state.value.selecting) { select(h.uid); return }
+        _state.update { it.toggleSelected(h.uid).copy(menuFor = h.uid, menuSuggestion = null) }
+        if (actions.openEvent != null) viewModelScope.launch {
+            val found = MailToEvent.match(h, suggestionsNow())
+            _state.update { if (it.menuFor == h.uid) it.copy(menuSuggestion = found) else it }
+        }
+    }
+
+    /** The menu closed without a choice: the row stays selected, so more rows can be picked as before. */
+    fun closeMenu() { _state.update { it.copy(menuFor = null) } }
+
+    private fun headerOf(uid: Long) = _state.value.items.firstOrNull { it.uid == uid }
+
+    /** A note from the message: subject, sender, date, text; [edit] opens the notes editor on it at once. */
+    fun addToNotes(uid: Long, edit: Boolean) {
+        val create = actions.createNote ?: return
+        val mailbox = _state.value.mailbox
+        _state.update { it.clearSelection().copy(menuFor = null, working = true) }
+        viewModelScope.launch {
+            runCatching {
+                val m = repo.read(mailbox, uid)
+                create(MailToNote.title(m), MailToNote.body(m))
+            }.onSuccess { id ->
+                _state.update { it.copy(working = false, noteMade = if (edit) null else id) }
+                if (edit) actions.openNote(id, true)
+            }.onFailure { e -> _state.update { it.copy(working = false, error = "Could not add it to Notes: " + e.userMessage()) } }
+        }
+    }
+
+    /** The calendar entry: the suite's proposal for this message when there is one, else the form filled by rules. */
+    fun calendarEntry(uid: Long) {
+        val open = actions.openEvent ?: return
+        val mailbox = _state.value.mailbox
+        val known = _state.value.menuSuggestion
+        _state.update { it.clearSelection().copy(menuFor = null, working = true) }
+        viewModelScope.launch {
+            val m = runCatching { repo.read(mailbox, uid) }
+            val h = headerOf(uid)
+            val sugg = known ?: h?.let { MailToEvent.match(it, suggestionsNow()) }
+            _state.update { it.copy(working = false) }
+            when {
+                sugg != null -> open(MailToEvent.fromSuggestion(sugg, m.getOrNull()))
+                m.isSuccess -> open(MailToEvent.byRules(m.getOrThrow()))
+                else -> _state.update { it.copy(error = "Could not read the message: " + m.exceptionOrNull()!!.userMessage()) }
+            }
+        }
+    }
+
+    fun noteShown() { _state.update { it.copy(noteMade = null) } }
+    fun openNote(id: Long) { actions.openNote(id, false) }
+    val canNote: Boolean get() = actions.createNote != null
+    val canCalendar: Boolean get() = actions.openEvent != null
 }
 
 data class MessageState(
@@ -200,6 +312,12 @@ data class MessageState(
     val mailboxes: List<Mailbox> = emptyList(),
     /** What a reply's From is chosen by: the suite's list once asked, the account's own address and domain before. */
     val rules: FromRules = FromRules.NONE,
+    /** This message's remote images are shown (tapped, or the sender is on the phone's list). */
+    val imagesOn: Boolean = false,
+    /** Save to Drive (0.9.0): each attachment's progress, 0..1, while it goes. */
+    val toDrive: Map<Int, Float> = emptyMap(),
+    /** The last save to the drive: what went where; the snackbar offers Open in Drive. */
+    val savedToDrive: DriveSaveResult? = null,
 ) {
     /** A draft: the screen offers to go on writing it. */
     val isDraft: Boolean get() = message?.flags?.draft == true ||
@@ -207,7 +325,18 @@ data class MessageState(
         message?.mailbox.equals("Drafts", ignoreCase = true)
 }
 
-class MessageViewModel(private val repo: MailRepository, private val mailbox: String, private val uid: Long, private val downloader: Downloader) : ViewModel() {
+/** Save to Drive's answer for the screen: the sentence, and the folder to open. */
+data class DriveSaveResult(val sentence: String, val folderId: Long?, val folder: String, val fileId: Long? = null)
+
+/** Save to Drive (0.9.0): the app's bridge to the drive, which this module does not know. */
+interface DriveSaver {
+    /** Saves the bytes [fill] writes as [name] into the drive folder at [folder] (made when missing, the name numbered when taken). */
+    suspend fun save(folder: String, name: String, type: String?, size: Long?, fill: suspend (java.io.OutputStream, hearth.android.core.api.Progress?) -> Unit, progress: hearth.android.core.api.Progress?): SavedToDrive
+}
+
+data class SavedToDrive(val fileId: Long?, val name: String, val folderId: Long?, val folder: String)
+
+class MessageViewModel(private val repo: MailRepository, private val mailbox: String, private val uid: Long, private val downloader: Downloader, private val driveSaver: DriveSaver? = null) : ViewModel() {
     private val _state = MutableStateFlow(MessageState(rules = FromRules.of(repo.identities.current, repo.account())))
     val state: StateFlow<MessageState> = _state.asStateFlow()
 
@@ -221,7 +350,7 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
             _state.update { it.copy(loading = true, error = null) }
             runCatching { repo.read(mailbox, uid) }
                 .onSuccess { m ->
-                    _state.update { it.copy(message = m, loading = false) }
+                    _state.update { it.copy(message = m, loading = false, imagesOn = it.imagesOn || runCatching { repo.prefs.imagesAllowed(m.fromAddress ?: MailRepository.addressOf(m.from)) }.getOrDefault(false)) }
                     // read: the list and its badge change at once; the suite is told after (and the change undone if it refuses)
                     if (!m.flags.seen) { repo.setSeen(mailbox, mapOf(uid to false), true); _state.update { s -> s.copy(message = s.message?.copy(flags = s.message.flags.copy(seen = true))) } }
                 }
@@ -275,6 +404,64 @@ class MessageViewModel(private val repo: MailRepository, private val mailbox: St
     }
 
     fun clearNotice() { _state.update { it.copy(notice = null) } }
+
+    // ---- 0.9.0: images, inline parts, Save to Drive ----
+
+    fun loadImages() { _state.update { it.copy(imagesOn = true) } }
+    /** Remote images of this sender load without asking from now on (on this phone, for this account). */
+    fun alwaysImages() {
+        val from = _state.value.message?.let { it.fromAddress ?: MailRepository.addressOf(it.from) } ?: return
+        runCatching { repo.prefs.allowImages(from) }
+        _state.update { it.copy(imagesOn = true, notice = "Images from $from load from now on") }
+    }
+
+    private val parts = java.util.concurrent.ConcurrentHashMap<Int, ByteArray>()
+    /** One part's bytes (an inline image), fetched once and kept while the screen lives. */
+    suspend fun partBytes(a: MailAttachment): ByteArray? {
+        parts[a.index]?.let { return it }
+        val out = java.io.ByteArrayOutputStream()
+        return runCatching { repo.attachmentBytes(mailbox, uid, a.index, out); out.toByteArray() }.getOrNull()?.also { parts[a.index] = it }
+    }
+
+    /** The part an HTML mail names by `cid:`: its type and bytes. */
+    suspend fun cidPart(url: String): Pair<String, ByteArray>? {
+        val a = HtmlMail.partFor(url, _state.value.message?.attachments.orEmpty()) ?: return null
+        val b = partBytes(a) ?: return null
+        return (a.type ?: "application/octet-stream") to b
+    }
+
+    val savesToDrive: Boolean get() = driveSaver != null
+    val attachmentFolder: String get() = runCatching { repo.prefs.attachmentFolder() }.getOrDefault(MailPrefs.DEFAULT_ATTACHMENT_FOLDER)
+
+    /** Save to Drive: each attachment into the attachment folder, one after another, each with its progress. */
+    fun saveToDrive(list: List<MailAttachment>) {
+        val saver = driveSaver ?: return
+        val todo = list.filter { it.index !in _state.value.toDrive }
+        if (todo.isEmpty()) return
+        val folder = attachmentFolder
+        _state.update { s -> s.copy(toDrive = s.toDrive + todo.associate { it.index to 0f }) }
+        viewModelScope.launch {
+            val done = mutableListOf<SavedToDrive>()
+            var failure: String? = null
+            for (a in todo) {
+                runCatching {
+                    saver.save(folder, a.name ?: "attachment-${a.index}", a.type, a.size,
+                        fill = { into, p -> repo.attachmentBytes(mailbox, uid, a.index, into, p) },
+                        progress = { d, t -> if (t > 0) _state.update { s -> s.copy(toDrive = s.toDrive + (a.index to (d.toFloat() / t).coerceIn(0f, 1f))) } })
+                }.onSuccess { done += it }.onFailure { e -> failure = (failure?.let { "$it; " } ?: "") + (a.name ?: "attachment ${a.index}") + ": " + e.userMessage() }
+                _state.update { s -> s.copy(toDrive = s.toDrive - a.index) }
+            }
+            val last = done.lastOrNull()
+            val sentence = when {
+                done.isEmpty() -> null
+                done.size == 1 -> "Saved ${done[0].name} to ${done[0].folder}"
+                else -> "Saved ${done.size} files to ${done[0].folder}"
+            }
+            _state.update { s -> s.copy(savedToDrive = sentence?.let { DriveSaveResult(it, last?.folderId, last?.folder ?: folder, last?.fileId.takeIf { done.size == 1 }) }, error = failure?.let { "Not saved to the drive: $it" } ?: s.error) }
+        }
+    }
+
+    fun savedShown() { _state.update { it.copy(savedToDrive = null) } }
 }
 
 /**

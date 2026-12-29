@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -70,6 +71,11 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
     var checked by remember { mutableStateOf(false) }
     val suite = session?.let { Suite.of(it.baseDomain) }
     fun open(url: String) = context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    // a fresh count of the space each time Settings opens (the account answer is otherwise the one read at start)
+    androidx.compose.runtime.LaunchedEffect(acct.baseDomain) { acct.refreshAccount() }
+    var folderDialog by remember { mutableStateOf(false) }
+    var sendersDialog by remember { mutableStateOf(false) }
+    var attachmentFolder by remember(acct.baseDomain) { mutableStateOf(acct.mailPrefs.attachmentFolder()) }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }, actions = { invites?.let { hearth.android.core.ui.InviteAction(it) } }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -77,10 +83,18 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
             KeyValueRow("Suite", session?.baseDomain ?: "")
             KeyValueRow("Address", account?.email ?: session?.email ?: "(known after the first call)")
             account?.displayName?.let { KeyValueRow("Name", it) }
-            account?.usage?.get("mail")?.bytes?.let { KeyValueRow("Mailbox", formatBytes(it) + (account?.limits?.get("mail")?.limitMb?.let { l -> " of ${formatBytes(l * 1024 * 1024)}" } ?: "")) }
-            account?.usage?.get("drive")?.bytes?.let { KeyValueRow("Drive", formatBytes(it) + (account?.limits?.get("drive")?.limitMb?.let { l -> " of ${formatBytes(l * 1024 * 1024)}" } ?: "")) }
+            // an older suite's account answer has no `space`: its usage and limits, as before
+            if (account?.space == null) {
+                account?.usage?.get("mail")?.bytes?.let { KeyValueRow("Mailbox", formatBytes(it) + (account?.limits?.get("mail")?.limitMb?.let { l -> " of ${formatBytes(l * 1024 * 1024)}" } ?: "")) }
+                account?.usage?.get("drive")?.bytes?.let { KeyValueRow("Drive", formatBytes(it) + (account?.limits?.get("drive")?.limitMb?.let { l -> " of ${formatBytes(l * 1024 * 1024)}" } ?: "")) }
+            }
             index.hearthd?.let { KeyValueRow("hearthd", it) }
             KeyValueRow("This app may", session?.tokens?.scope?.replace("offline_access", "stay connected") ?: "")
+            account?.space?.takeIf { it.mail != null || it.drive != null }?.let { sp ->
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                SectionLabel("Your space")
+                SpaceSection(sp)
+            }
             ListRow("Hearth Domains", subtitle = "${attached.size} attached: ${attached.joinToString(", ") { it.baseDomain }}. Attach another or detach one.", modifier = Modifier.clickable(onClick = onModifyDomains).testTag("settings-domains"))
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -90,6 +104,17 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
                 if (index.hasIdentityRows) ListRow("Identities", subtitle = "Every From line you write with: name, organization, reply-to, Bcc, signature, the default.", modifier = Modifier.clickable { onOpen(SettingsRoutes.IDENTITIES) }.testTag("settings-identities"))
                 if (index.hasBlocks) ListRow("Blocked addresses", subtitle = "Your addresses whose mail is refused; block or unblock one.", modifier = Modifier.clickable { onOpen(SettingsRoutes.BLOCKED) }.testTag("settings-blocked"))
                 if (index.hasAiConsents) ListRow("AI approvals", subtitle = "What may be sent to the suite's AI service, and your agreement to each use.", modifier = Modifier.clickable { onOpen(SettingsRoutes.AI) }.testTag("settings-ai"))
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            }
+
+            if (index.hasMail) {
+                SectionLabel("Mail on this phone")
+                if (index.hasDrive) ListRow("Attachment folder: $attachmentFolder", subtitle = "Where Save to Drive puts a mail's attachments in your drive (made when missing; a name already there gets a number).",
+                    modifier = Modifier.clickable { folderDialog = true }.testTag("settings-attachment-folder"))
+                val senders = acct.mailPrefs.imageSenders()
+                ListRow(if (senders.isEmpty()) "Remote images: asked each time" else "Remote images load from ${senders.size} sender${if (senders.size == 1) "" else "s"}",
+                    subtitle = "A mail's remote images stay hidden until you load them (they tell the sender you read it); \"Always from\" adds a sender here.",
+                    modifier = Modifier.clickable(enabled = senders.isNotEmpty()) { sendersDialog = true })
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
 
@@ -137,6 +162,8 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
             OutlinedButton(onClick = { confirmSignOut = true }, modifier = Modifier.fillMaxWidth().padding(16.dp)) { Text(if (attached.size > 1) "Sign out of ${session?.baseDomain}" else "Sign out", color = MaterialTheme.colorScheme.error) }
         }
     }
+    if (folderDialog) AttachmentFolderDialog(acct, current = attachmentFolder, onDone = { p -> if (p != null) { acct.mailPrefs.setAttachmentFolder(p); attachmentFolder = acct.mailPrefs.attachmentFolder() }; folderDialog = false })
+    if (sendersDialog) ImageSendersDialog(acct.mailPrefs, onDone = { sendersDialog = false })
     if (confirmSignOut) ConfirmDialog("Sign out?", "The app's tokens are revoked at ${session?.baseDomain} and forgotten here, with this account's copy of the lists and its outbox. Nothing of your mail, files or notes is on this phone except what you downloaded.", "Sign out",
         onConfirm = { confirmSignOut = false; scope.launch { graph.detach(acct.baseDomain) } }, onDismiss = { confirmSignOut = false }, destructive = true)
 }
@@ -177,4 +204,51 @@ fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subt
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
+}
+
+
+/**
+ * The attachment folder (0.9.0): a path in the drive typed (folders under folders with "/"), or one of the drive's
+ * top folders picked; "Email Attachments" back with Default.
+ */
+@Composable
+fun AttachmentFolderDialog(acct: AccountGraph, current: String, onDone: (String?) -> Unit) {
+    var text by remember { mutableStateOf(current) }
+    var folders by remember { mutableStateOf<List<String>?>(null) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { folders = runCatching { acct.drive.list(null).items.filter { it.isDir }.map { it.name } }.getOrDefault(emptyList()) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { onDone(null) },
+        title = { Text("Attachment folder") },
+        text = {
+            Column {
+                androidx.compose.material3.OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, label = { Text("Folder in your drive") }, modifier = Modifier.fillMaxWidth().testTag("attachment-folder-field"))
+                Text("Made when missing. Use / for a folder inside another.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                val list = folders
+                if (list == null) Text("Asking the drive for its folders", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
+                else if (list.isNotEmpty()) {
+                    Text("Or pick one:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
+                    Column(Modifier.height(220.dp).verticalScroll(rememberScrollState())) { list.take(30).forEach { f -> androidx.compose.material3.TextButton(onClick = { text = f }) { Text(f, maxLines = 1) } } }
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onDone(text) }, modifier = Modifier.testTag("attachment-folder-save")) { Text("Save") } },
+        dismissButton = { Row { androidx.compose.material3.TextButton(onClick = { onDone(hearth.android.feature.mail.MailPrefs.DEFAULT_ATTACHMENT_FOLDER) }) { Text("Default") }; androidx.compose.material3.TextButton(onClick = { onDone(null) }) { Text("Cancel") } } },
+    )
+}
+
+/** The senders whose remote images load without asking; each can be taken off. */
+@Composable
+fun ImageSendersDialog(prefs: hearth.android.app.MailPrefsStore, onDone: () -> Unit) {
+    var list by remember { mutableStateOf(prefs.imageSenders()) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Images load from") },
+        text = {
+            Column(Modifier.height(300.dp).verticalScroll(rememberScrollState())) {
+                if (list.isEmpty()) Text("No sender: every mail asks.")
+                list.forEach { a -> Row(verticalAlignment = Alignment.CenterVertically) { Text(a, modifier = Modifier.weight(1f), maxLines = 1); androidx.compose.material3.TextButton(onClick = { prefs.forgetImages(a); list = prefs.imageSenders() }) { Text("Remove") } } }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDone) { Text("Done") } },
+    )
 }

@@ -24,6 +24,8 @@ data class Account(
     val usage: Map<String, Usage> = emptyMap(),
     val drive: AccountDrive? = null,
     val token: TokenInfo? = null,
+    /** hearthd 0.120: "Your space" -- mail and drive use against the limit that holds, ready to draw (`docs/api.md`). */
+    val space: Space? = null,
 ) {
     val isAdmin: Boolean get() = "admin" in roles
 }
@@ -33,6 +35,28 @@ data class Limit(@SerialName("limit_mb") val limitMb: Long? = null, @SerialName(
 
 @Serializable
 data class Usage(val bytes: Long? = null, val messages: Long? = null, val files: Long? = null, @SerialName("counted_ago") val countedAgo: Long? = null)
+
+/** The account answer's `space` block: one [SpaceUse] per feature the suite runs; [countedAt] the older of the two counts. */
+@Serializable
+data class Space(val mail: SpaceUse? = null, val drive: SpaceUse? = null, @SerialName("counted_at") val countedAt: String? = null)
+
+/**
+ * One feature's use: [usedBytes] (null until the first count), [limitMb] the limit that holds (the account's own when
+ * [ownLimit], else the suite's default; 0 with [unlimited]), [percent], [over], the count of messages or files.
+ */
+@Serializable
+data class SpaceUse(
+    @SerialName("used_bytes") val usedBytes: Long? = null,
+    @SerialName("used_mb") val usedMb: Long? = null,
+    @SerialName("limit_mb") val limitMb: Long? = null,
+    val unlimited: Boolean = false,
+    @SerialName("own_limit") val ownLimit: Boolean = false,
+    val percent: Double? = null,
+    val over: Boolean = false,
+    val messages: Long? = null,
+    val files: Long? = null,
+    @SerialName("counted_at") val countedAt: String? = null,
+)
 
 @Serializable
 data class AccountDrive(@SerialName("webdav_url") val webdavUrl: String? = null)
@@ -73,8 +97,16 @@ data class MailPage(
     val next: Long? = null,
 )
 
+/**
+ * One part of a message that is not its text. [contentId] and [inline] are read when a suite's mail-read carries them
+ * (none does yet, hearthd 0.120.1): an inline image an HTML body names as `cid:<contentId>`.
+ */
 @Serializable
-data class MailAttachment(val index: Int, val name: String? = null, val type: String? = null, val size: Long? = null)
+data class MailAttachment(
+    val index: Int, val name: String? = null, val type: String? = null, val size: Long? = null,
+    @SerialName("content_id") val contentId: String? = null,
+    val inline: Boolean? = null,
+)
 
 @Serializable
 data class MailMessage(
@@ -93,6 +125,11 @@ data class MailMessage(
     val size: Long? = null,
     val text: String? = null,
     @SerialName("text_from") val textFrom: String? = null,
+    /**
+     * The text/html part as it came, when a suite's mail-read carries it (none does yet, hearthd 0.120.1: `text` is the
+     * plain part, else the HTML with its tags stripped). The app renders it sandboxed (HtmlMail) when present.
+     */
+    val html: String? = null,
     val attachments: List<MailAttachment> = emptyList(),
     /** Read when a suite's mail-read carries them (none does yet): the envelope's recipient, for the reply's From. */
     @SerialName("delivered_to") val deliveredTo: String? = null,
@@ -392,3 +429,26 @@ data class SearchAsk(
 /** The mail hits of a `search`, each naming the message it found. */
 data class MailSearchHit(val mailbox: String, val uid: Long, val title: String, val snippet: String?, val `when`: String?)
 data class MailSearch(val hits: List<MailSearchHit>, val total: Long, val more: Boolean = false, val error: String? = null, val note: String? = null)
+
+// ---- the calendar's suggestions (`calendar-suggestions`: the events the AI found in incoming mail) ------------------------
+
+/**
+ * One proposal waiting to be saved or dismissed: [title], [when] ("2026-12-31 15:00", or a date alone for a whole day,
+ * "" when the AI found no date), [where]; matched to a message by its [subject] and [sender] (the answer carries no
+ * message id, hearthd 0.120.1).
+ */
+@Serializable
+data class CalendarSuggestion(
+    val token: String,
+    val title: String? = null,
+    @SerialName("when") val whenText: String? = null,
+    val where: String? = null,
+    val kind: String? = null,
+    val why: String? = null,
+    val subject: String? = null,
+    val sender: String? = null,
+    val dated: Int? = null,
+)
+
+@Serializable
+data class CalendarSuggestions(val items: List<CalendarSuggestion> = emptyList(), val total: Long = 0)

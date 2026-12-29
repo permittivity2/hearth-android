@@ -17,6 +17,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.automirrored.filled.Note
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.SegmentedButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -133,8 +139,8 @@ import hearth.android.core.ui.formatStampLong
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) -> Unit, onCompose: () -> Unit, onOutbox: () -> Unit = {}, modifier: Modifier = Modifier,
-                   accountControl: (@Composable (Modifier) -> Unit)? = null, invites: hearth.android.core.ui.InviteBoxModel? = null) {
-    val vm: MailListViewModel = viewModel(factory = viewModelFactory { initializer { MailListViewModel(repo) } })
+                   accountControl: (@Composable (Modifier) -> Unit)? = null, invites: hearth.android.core.ui.InviteBoxModel? = null, actions: MessageActions = MessageActions()) {
+    val vm: MailListViewModel = viewModel(factory = viewModelFactory { initializer { MailListViewModel(repo, actions = actions) } })
     val state by vm.state.collectAsStateWithLifecycle()
     var showFolders by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -145,11 +151,20 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
     var revealed by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
+    LaunchedEffect(state.noteMade) {
+        state.noteMade?.let { id ->
+            val r = snackbar.showSnackbar("Added to Notes", actionLabel = "Open", duration = androidx.compose.material3.SnackbarDuration.Long)
+            vm.noteShown()
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.openNote(id)
+        }
+    }
     LaunchedEffect(Unit) { vm.resumed() }
     BackHandler(enabled = state.selecting) { vm.clearSelection() }
     // load the next page when the last rows come into view
-    LaunchedEffect(listState, state.items.size, state.next) {
-        snapshotLastVisible(listState) { last -> if (last >= state.items.size - 5 && state.canLoadMore) vm.loadMore() }
+    // (under Unread the shown rows are fewer than those loaded: older pages come by themselves up to a limit, then a button)
+    val shown = state.shown
+    LaunchedEffect(listState, shown.size, state.next, state.unreadOnly) {
+        snapshotLastVisible(listState) { last -> if (last >= shown.size - 5 && state.canLoadMore && state.autoLoadsMore) vm.loadMore() }
     }
 
     Scaffold(
@@ -193,7 +208,11 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             // the invite box, directly under the INBOX title (hidden while searching or selecting)
             if (invites != null && !searching && !state.selecting && state.hits == null) hearth.android.core.ui.InviteBox(invites, Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 4.dp))
-            if (!state.searching) CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing || (state.loading && state.fetchedAt != null), failed = state.error?.takeIf { state.fromCache || state.items.isNotEmpty() })
+            if (!state.searching) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1f)) { CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing || (state.loading && state.fetchedAt != null), failed = state.error?.takeIf { state.fromCache || state.items.isNotEmpty() }) }
+                if (!state.selecting) UnreadFilter(state.unreadOnly, onChange = { vm.setUnreadOnly(it) }, modifier = Modifier.padding(end = 8.dp))
+            }
+            if (state.working) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().testTag("mail-working"))
             state.error?.takeIf { state.items.isEmpty() || state.searching }?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
             val hits = state.hits
             PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = { vm.refresh() }, modifier = Modifier.fillMaxSize()) {
@@ -201,9 +220,13 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
                     hits != null -> SearchHits(hits, state.hitsTotal, state.hitsNote, onOpen)
                     state.loading && state.items.isEmpty() -> LoadingBox(label = "Opening ${state.mailbox}")
                     state.items.isEmpty() && state.error == null -> EmptyState(if (state.query.isBlank()) "Nothing in ${state.mailbox}" else "No message matches", icon = Icons.Default.MailOutline)
+                    shown.isEmpty() && state.unreadOnly && state.items.isNotEmpty() -> Column(Modifier.fillMaxSize().testTag("unread-empty")) {
+                        EmptyState("No unread messages in ${state.mailbox}", detail = if (state.next != null) "Of the newest ${state.items.size} on this phone." else null, icon = Icons.Default.MailOutline)
+                        if (state.next != null && !state.autoLoadsMore) TextButton(onClick = { vm.loadMore() }, modifier = Modifier.fillMaxWidth()) { Text("Look in older messages") }
+                    }
                     state.items.isEmpty() -> EmptyState("Nothing here yet", detail = "Nothing is on this phone for ${state.mailbox} and the suite did not answer.", icon = Icons.Default.CloudQueue)
                     else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                        items(state.items, key = { it.uid }) { h ->
+                        items(shown, key = { it.uid }) { h ->
                             SwipeToArchive(
                                 revealed = revealed == h.uid,
                                 enabled = !state.selecting,
@@ -211,22 +234,26 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
                                 onHide = { if (revealed == h.uid) revealed = null },
                                 onArchive = { revealed = null; vm.archive(h) },
                             ) {
-                                MailRow(h, selecting = state.selecting, selected = h.uid in state.selected,
-                                    onClick = {
-                                        when {
-                                            state.selecting -> vm.select(h.uid)
-                                            revealed == h.uid -> revealed = null
-                                            else -> onOpen(state.mailbox, h.uid)
-                                        }
-                                    },
-                                    onLongClick = { revealed = null; vm.select(h.uid) },
-                                    onStar = { vm.toggleFlag(h) })
+                                Box {
+                                    MailRow(h, selecting = state.selecting, selected = h.uid in state.selected,
+                                        onClick = {
+                                            when {
+                                                state.selecting -> vm.select(h.uid)
+                                                revealed == h.uid -> revealed = null
+                                                else -> { vm.keep(h.uid); onOpen(state.mailbox, h.uid) }
+                                            }
+                                        },
+                                        onLongClick = { revealed = null; vm.longPress(h) },
+                                        onStar = { vm.toggleFlag(h) })
+                                    MessageMenu(expanded = state.menuFor == h.uid, canNote = vm.canNote, canCalendar = vm.canCalendar, suggested = state.menuSuggestion != null,
+                                        onDismiss = { vm.closeMenu() }, onNote = { edit -> vm.addToNotes(h.uid, edit) }, onCalendar = { vm.calendarEntry(h.uid) })
+                                }
                             }
                         }
                         if (state.loadingMore) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) } }
-                        else if (state.next != null) item { TextButton(onClick = { vm.loadMore() }, modifier = Modifier.fillMaxWidth()) { Text("Older messages") } }
+                        else if (state.next != null) item { TextButton(onClick = { vm.loadMore() }, modifier = Modifier.fillMaxWidth()) { Text(if (state.unreadOnly) "Look in older messages" else "Older messages") } }
                         else if (state.fromCache) item { Text("The newest ${state.items.size} kept on this phone; older ones once the suite answers.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
-                        else if (state.items.isNotEmpty()) item { Text("${state.total} in ${state.mailbox}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+                        else if (state.items.isNotEmpty()) item { Text(if (state.unreadOnly) "${shown.size} unread of ${state.total} in ${state.mailbox}" else "${state.total} in ${state.mailbox}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                     }
                 }
             }
@@ -237,6 +264,37 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
         ModalBottomSheet(onDismissRequest = { showFolders = false }) {
             FolderList(state.mailboxes, state.mailbox, outboxPending = state.outboxPending, onOutbox = { showFolders = false; onOutbox() }) { showFolders = false; vm.openMailbox(it) }
         }
+    }
+}
+
+/** All | Unread beside the "Updated" line (0.9.0): what the list shows of the folder; the unread count stays in the title. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UnreadFilter(unreadOnly: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    androidx.compose.material3.SingleChoiceSegmentedButtonRow(modifier.height(34.dp).testTag("unread-filter")) {
+        listOf(false to "All", true to "Unread").forEachIndexed { i, (value, label) ->
+            SegmentedButton(
+                selected = unreadOnly == value, onClick = { onChange(value) },
+                shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, 2),
+                icon = {}, modifier = Modifier.testTag("filter-$label"),
+            ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+        }
+    }
+}
+
+/**
+ * The long press's menu (0.9.0): the row is selected as before (tap others to add them; the bar acts on all), and the
+ * message can become a note or a calendar entry. "Edit calendar entry" when the suite's calendar AI proposed one for it.
+ */
+@Composable
+fun MessageMenu(expanded: Boolean, canNote: Boolean, canCalendar: Boolean, suggested: Boolean, onDismiss: () -> Unit, onNote: (edit: Boolean) -> Unit, onCalendar: () -> Unit) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, modifier = Modifier.testTag("message-menu")) {
+        DropdownMenuItem(text = { Text("Select more") }, leadingIcon = { Icon(Icons.Default.CheckCircle, null) }, onClick = onDismiss, modifier = Modifier.testTag("menu-select"))
+        if (canNote) {
+            DropdownMenuItem(text = { Text("Add to Notes") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.Note, null) }, onClick = { onNote(false) }, modifier = Modifier.testTag("menu-note"))
+            DropdownMenuItem(text = { Text("Add to Notes and edit") }, leadingIcon = { Icon(Icons.Default.EditNote, null) }, onClick = { onNote(true) }, modifier = Modifier.testTag("menu-note-edit"))
+        }
+        if (canCalendar) DropdownMenuItem(text = { Text(if (suggested) "Edit calendar entry" else "Create calendar entry") }, leadingIcon = { Icon(Icons.Default.Event, null) }, onClick = onCalendar, modifier = Modifier.testTag("menu-calendar"))
     }
 }
 
@@ -407,8 +465,12 @@ fun MessageScreen(
     onSuitePage: ((String) -> Unit)? = null,
     /** The block list in Settings. */
     onManageBlocked: (() -> Unit)? = null,
+    /** Save to Drive (0.9.0); null: the suite has no drive. */
+    driveSaver: DriveSaver? = null,
+    /** Opens a drive folder (by id; null the top) after a save. */
+    onOpenDriveFolder: ((Long?, String) -> Unit)? = null,
 ) {
-    val vm: MessageViewModel = viewModel(key = "$mailbox/$uid", factory = viewModelFactory { initializer { MessageViewModel(repo, mailbox, uid, downloader) } })
+    val vm: MessageViewModel = viewModel(key = "$mailbox/$uid", factory = viewModelFactory { initializer { MessageViewModel(repo, mailbox, uid, downloader, driveSaver) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var menu by remember { mutableStateOf(false) }
@@ -422,12 +484,19 @@ fun MessageScreen(
             is MailLink.Block -> if (repo.canBlock) blockSheet = true else onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
             is MailLink.AddToCalendar -> state.message?.let { m -> onAddToCalendar?.invoke(m) } ?: onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
             is MailLink.Suite -> onSuitePage?.invoke(l.url) ?: runCatching { uriHandler.openUri(l.url) }
-            is MailLink.External -> runCatching { uriHandler.openUri(l.url) }
+            is MailLink.External -> if (l.url.startsWith("mailto:", ignoreCase = true)) onReply(ComposeSeed(to = MailLinks.mailtoAddress(l.url), subject = MailLinks.mailtoSubject(l.url).orEmpty())) else runCatching { uriHandler.openUri(l.url) }
         }
     }
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
     LaunchedEffect(state.gone) { if (state.gone) onBack() }
+    LaunchedEffect(state.savedToDrive) {
+        state.savedToDrive?.let { r ->
+            val res = snackbar.showSnackbar(r.sentence, actionLabel = if (onOpenDriveFolder != null) "Open in Drive" else null, duration = androidx.compose.material3.SnackbarDuration.Long)
+            vm.savedShown()
+            if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) onOpenDriveFolder?.invoke(r.folderId, r.folder.substringAfterLast('/'))
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -469,7 +538,10 @@ fun MessageScreen(
             when {
                 state.loading && m == null -> LoadingBox(label = "Reading")
                 m == null -> {}
-                else -> MessageBody(m, saving = state.saving, onSave = { att -> vm.save(att) { f -> onOpenFile(f.uri, f.mimeType) } }, onView = onView, onLink = onLink)
+                else -> MessageBody(m, saving = state.saving, onSave = { att -> vm.save(att) { f -> onOpenFile(f.uri, f.mimeType) } }, onView = onView, onLink = onLink,
+                    imagesOn = state.imagesOn, onLoadImages = { vm.loadImages() }, onAlwaysImages = { vm.alwaysImages() },
+                    part = { a -> vm.partBytes(a) }, cidPart = { u -> vm.cidPart(u) },
+                    toDrive = state.toDrive, onSaveToDrive = if (vm.savesToDrive) ({ list -> vm.saveToDrive(list) }) else null, driveFolder = vm.attachmentFolder)
             }
         }
     }
@@ -484,7 +556,17 @@ fun MessageScreen(
 }
 
 @Composable
-private fun MessageBody(m: MailMessage, saving: Set<Int>, onSave: (hearth.android.core.api.MailAttachment) -> Unit, onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null, onLink: (String) -> Unit = {}) {
+private fun MessageBody(
+    m: MailMessage, saving: Set<Int>, onSave: (hearth.android.core.api.MailAttachment) -> Unit, onView: ((hearth.android.core.api.MailAttachment) -> Unit)? = null, onLink: (String) -> Unit = {},
+    imagesOn: Boolean = false, onLoadImages: () -> Unit = {}, onAlwaysImages: (() -> Unit)? = null,
+    part: suspend (hearth.android.core.api.MailAttachment) -> ByteArray? = { null }, cidPart: suspend (String) -> Pair<String, ByteArray>? = { null },
+    toDrive: Map<Int, Float> = emptyMap(), onSaveToDrive: ((List<hearth.android.core.api.MailAttachment>) -> Unit)? = null, driveFolder: String = MailPrefs.DEFAULT_ATTACHMENT_FOLDER,
+) {
+    // multipart/alternative: the HTML when the suite gives it, else the text (hearthd 0.120.1 gives the text only)
+    val dark = mailDarkColours()
+    val prepared = remember(m.html, imagesOn, dark) { m.html?.takeIf { it.isNotBlank() }?.let { HtmlMail.prepare(it, HtmlMail.Options(loadImages = imagesOn, dark = dark)) } }
+    val inlineShown = remember(prepared, m.attachments) { HtmlMail.shownInline(prepared, m.attachments) }
+    val listed = m.attachments.filter { it.index !in inlineShown }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(m.subject?.takeIf { it.isNotBlank() } ?: "(no subject)", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(12.dp))
@@ -492,31 +574,54 @@ private fun MessageBody(m: MailMessage, saving: Set<Int>, onSave: (hearth.androi
         HeaderLine("To", m.to)
         HeaderLine("Cc", m.cc)
         HeaderLine("Date", formatStampLong(m.date))
-        if (m.attachments.isNotEmpty()) {
+        if (listed.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            Text("Attachments", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            m.attachments.forEach { a ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (listed.size == 1) "Attachment" else "${listed.size} attachments", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                if (onSaveToDrive != null && listed.size > 1) TextButton(onClick = { onSaveToDrive(listed) }, enabled = listed.any { it.index !in toDrive }, modifier = Modifier.testTag("save-all-drive")) {
+                    Icon(Icons.Default.CloudUpload, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save all to Drive")
+                }
+            }
+            listed.forEach { a ->
                 val viewable = onView != null && hearth.android.core.ui.quickViewKind(a.name ?: "", null, a.type) != null
-                Row(Modifier.fillMaxWidth().clickable(enabled = a.index !in saving) { if (viewable) onView!!(a) else onSave(a) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(a.name ?: "attachment ${a.index}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(listOfNotNull(a.type, formatBytes(a.size).takeIf { it.isNotEmpty() }).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = a.index !in saving) { if (viewable) onView!!(a) else onSave(a) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(a.name ?: "attachment ${a.index}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(listOfNotNull(a.type, formatBytes(a.size).takeIf { it.isNotEmpty() }).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (onSaveToDrive != null) {
+                            if (a.index in toDrive) CircularProgressIndicator(Modifier.size(20.dp).testTag("drive-progress"), strokeWidth = 2.dp)
+                            else IconButton(onClick = { onSaveToDrive(listOf(a)) }, modifier = Modifier.testTag("save-drive-${a.index}")) { Icon(Icons.Default.CloudUpload, "Save to Drive ($driveFolder)", tint = MaterialTheme.colorScheme.primary) }
+                        }
+                        if (a.index in saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else IconButton(onClick = { onSave(a) }) { Icon(Icons.Default.Download, "Save", tint = MaterialTheme.colorScheme.primary) }
                     }
-                    if (a.index in saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else IconButton(onClick = { onSave(a) }) { Icon(Icons.Default.Download, "Save", tint = MaterialTheme.colorScheme.primary) }
+                    toDrive[a.index]?.let { f -> androidx.compose.material3.LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().padding(start = 34.dp)) }
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Spacer(Modifier.height(12.dp))
-        val body = m.text?.takeIf { it.isNotBlank() } ?: if (m.textFrom == "none") "(this message has no text part)" else ""
-        val linkColor = MaterialTheme.colorScheme.primary
-        val linked = remember(body, linkColor) { linkedText(body, linkColor) { url -> onLink(url) } }
-        SelectionContainer { Text(linked, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("message-body")) }
-        if (m.textFrom == "html") Text("Shown as text: the message was HTML.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+        if (prepared != null) {
+            if (!imagesOn && prepared.remoteImages > 0) {
+                RemoteImagesBar(prepared.remoteImages, m.fromAddress ?: MailRepository.addressOf(m.from), onLoad = onLoadImages, onAlways = onAlwaysImages)
+                Spacer(Modifier.height(8.dp))
+            }
+            HtmlMailView(prepared, loadImages = imagesOn, onLink = onLink, part = cidPart)
+        } else {
+            val body = m.text?.takeIf { it.isNotBlank() } ?: if (m.textFrom == "none") "(this message has no text part)" else ""
+            val linkColor = MaterialTheme.colorScheme.primary
+            val quoteColor = MaterialTheme.colorScheme.onSurfaceVariant
+            val linked = remember(body, linkColor, quoteColor) { linkedText(body, linkColor, quoteColor) { url -> onLink(url) } }
+            SelectionContainer { Text(linked, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("message-body")) }
+            val inline = remember(m) { HtmlMail.inlineImages(m) }
+            if (inline.isNotEmpty()) { Spacer(Modifier.height(8.dp)); InlineImages(inline, bytes = part, onOpen = { a -> if (onView != null) onView(a) else onSave(a) }) }
+            if (m.textFrom == "html") Text("Shown as text: the message was HTML, and this suite answers its text only.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+        }
         Spacer(Modifier.height(48.dp))
     }
 }
@@ -812,9 +917,11 @@ private fun OutboxRow(item: OutboxItem, onRetry: () -> Unit, onDiscard: () -> Un
 
 
 /** The text with every web address a link: a tap goes to [onLink] (the screen decides: the app, a suite page, or the browser). */
-fun linkedText(text: String, color: androidx.compose.ui.graphics.Color, onLink: (String) -> Unit): androidx.compose.ui.text.AnnotatedString =
+fun linkedText(text: String, color: androidx.compose.ui.graphics.Color, quoteColor: androidx.compose.ui.graphics.Color? = null, onLink: (String) -> Unit): androidx.compose.ui.text.AnnotatedString =
     androidx.compose.ui.text.buildAnnotatedString {
         append(text)
+        // quoted lines ("> ...") in a quieter colour, as mail apps show a reply's history
+        if (quoteColor != null) for (r in MailLinks.quotedLines(text)) addStyle(androidx.compose.ui.text.SpanStyle(color = quoteColor), r.first, r.last + 1)
         for (r in MailLink.find(text)) {
             val url = text.substring(r.first, r.last + 1)
             addLink(androidx.compose.ui.text.LinkAnnotation.Clickable(url, androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = color, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))) { onLink(url) }, r.first, r.last + 1)

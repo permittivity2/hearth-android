@@ -251,6 +251,13 @@ data class EventForm(
             return EventForm(startDate = day, startTime = start, endDate = if (end.isBefore(start)) day.plusDays(1) else day, endTime = end)
         }
 
+        /** A new form moved to [time] on its start day (an hour long), or made a whole day; unchanged when neither. */
+        fun at(f: EventForm, time: LocalTime?, allDay: Boolean): EventForm = when {
+            allDay -> f.copy(allDay = true, endDate = f.startDate)
+            time != null -> { val end = time.plusHours(1); f.copy(startTime = time, endTime = end, endDate = if (end.isBefore(time)) f.startDate.plusDays(1) else f.startDate) }
+            else -> f
+        }
+
         /** What changed between the loaded form and the edited one: only those keys go (the rest is kept by the suite). */
         fun diff(before: EventForm, after: EventForm, zone: ZoneId, withRepeat: Boolean, etag: String?, withGuests: Boolean = true, withMove: Boolean = true): EventWrite {
             val timesChanged = before.allDay != after.allDay || before.startDate != after.startDate || before.endDate != after.endDate || (!after.allDay && (before.startTime != after.startTime || before.endTime != after.endTime))
@@ -283,8 +290,11 @@ data class EventEditState(val loaded: EventForm? = null, val form: EventForm = E
  * event ([scope] ALL). A series edited from one of its occurrences shows the series' own start, as the page does.
  */
 class EventEditViewModel(private val repo: CalendarRepository, private val calendar: String?, private val file: String?, private val recurrenceId: String?, private val scope: Scope,
-                         day: LocalDate?, private val zone: () -> ZoneId = { ZoneId.systemDefault() }, title: String? = null, notes: String? = null) : ViewModel() {
-    private val _state = MutableStateFlow(EventEditState(loading = file != null, form = EventForm.new(day ?: LocalDate.now(zone()), zone()).let { f -> f.copy(title = title?.trim()?.take(250) ?: f.title, description = notes ?: f.description) }))
+                         day: LocalDate?, private val zone: () -> ZoneId = { ZoneId.systemDefault() }, title: String? = null, notes: String? = null,
+                         time: java.time.LocalTime? = null, allDay: Boolean = false, location: String? = null) : ViewModel() {
+    private val _state = MutableStateFlow(EventEditState(loading = file != null, form = EventForm.new(day ?: LocalDate.now(zone()), zone()).let { f ->
+        f.copy(title = title?.trim()?.take(250) ?: f.title, description = notes ?: f.description, location = location?.trim() ?: f.location).let { g -> EventForm.at(g, time, allDay) }
+    }))
     val state: StateFlow<EventEditState> = _state.asStateFlow()
     val isNew: Boolean get() = file == null
     val showsRepeat: Boolean get() = file == null || scope == Scope.ALL

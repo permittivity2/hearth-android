@@ -15,7 +15,7 @@ import java.time.LocalDate
 object CalendarRoutes {
     const val HOME = "calendar"
     const val EVENT = "calendar/e/{cal}/{file}?rid={rid}"
-    const val EDIT = "calendar/edit?cal={cal}&file={file}&rid={rid}&scope={scope}&day={day}&title={title}&notes={notes}"
+    const val EDIT = "calendar/edit?cal={cal}&file={file}&rid={rid}&scope={scope}&day={day}&title={title}&notes={notes}&time={time}&allday={allday}&loc={loc}"
     const val INVITATIONS = "calendar/invitations"
     fun event(calendar: String, file: String, rid: String?) = "calendar/e/${Uri.encode(calendar)}/${Uri.encode(file)}?rid=${Uri.encode(rid ?: "")}"
     fun edit(calendar: String? = null, file: String? = null, rid: String? = null, scope: Scope = Scope.ALL, day: LocalDate? = null) =
@@ -25,8 +25,9 @@ object CalendarRoutes {
      * A new event's form filled in: [title], [notes] (the event's description) and its [day] (today when null), for
      * "Add this to your calendar" elsewhere in the app. Nothing is saved until the person presses Save.
      */
-    fun newEvent(title: String? = null, notes: String? = null, day: LocalDate? = null) =
-        "calendar/edit?cal=&file=&rid=&scope=${Scope.ALL.name}&day=${day ?: ""}&title=${Uri.encode(title ?: "")}&notes=${Uri.encode(notes?.take(MAX_PREFILL) ?: "")}"
+    fun newEvent(title: String? = null, notes: String? = null, day: LocalDate? = null, time: java.time.LocalTime? = null, allDay: Boolean = false, location: String? = null) =
+        "calendar/edit?cal=&file=&rid=&scope=${Scope.ALL.name}&day=${day ?: ""}&title=${Uri.encode(title ?: "")}&notes=${Uri.encode(notes?.take(MAX_PREFILL) ?: "")}" +
+            "&time=${time?.let { String.format(java.util.Locale.US, "%02d:%02d", it.hour, it.minute) } ?: ""}&allday=${if (allDay) "1" else ""}&loc=${Uri.encode(location ?: "")}"
 
     /** The longest notes a prefilled form takes through the route (the rest is cut). */
     const val MAX_PREFILL = 4000
@@ -42,11 +43,13 @@ fun NavGraphBuilder.calendarGraph(nav: NavController, repo: () -> CalendarReposi
         EventScreen(repo(), a?.getString("cal") ?: "", a?.getString("file") ?: "", a?.getString("rid")?.ifBlank { null }, onBack = { nav.popBackStack() },
             onEdit = { r, scope -> nav.navigate(CalendarRoutes.edit(r.calendar, r.file, EventTimes.occurrenceKey(r), scope)) })
     }
-    composable(CalendarRoutes.EDIT, arguments = listOf("cal", "file", "rid", "scope", "day", "title", "notes").map { navArgument(it) { type = NavType.StringType; defaultValue = "" } }) { e ->
+    composable(CalendarRoutes.EDIT, arguments = listOf("cal", "file", "rid", "scope", "day", "title", "notes", "time", "allday", "loc").map { navArgument(it) { type = NavType.StringType; defaultValue = "" } }) { e ->
         val a = e.arguments
         EventEditScreen(repo(), a?.getString("cal")?.ifBlank { null }, a?.getString("file")?.ifBlank { null }, a?.getString("rid")?.ifBlank { null },
             runCatching { Scope.valueOf(a?.getString("scope") ?: "") }.getOrDefault(Scope.ALL), a?.getString("day")?.ifBlank { null }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
-            onDone = { nav.popBackStack() }, title = a?.getString("title")?.ifBlank { null }, notes = a?.getString("notes")?.ifBlank { null })
+            onDone = { nav.popBackStack() }, title = a?.getString("title")?.ifBlank { null }, notes = a?.getString("notes")?.ifBlank { null },
+            time = a?.getString("time")?.ifBlank { null }?.let { runCatching { java.time.LocalTime.parse(it) }.getOrNull() }, allDay = a?.getString("allday") == "1",
+            location = a?.getString("loc")?.ifBlank { null })
     }
     composable(CalendarRoutes.INVITATIONS) {
         InvitationsScreen(repo(), onBack = { nav.popBackStack() }, onOpen = { cal, file -> nav.navigate(CalendarRoutes.event(cal, file, null)) })

@@ -559,8 +559,9 @@ private fun ScopeDialog(title: String, oneLabel: String = "This event only", all
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EventEditScreen(repo: CalendarRepository, calendar: String?, file: String?, recurrenceId: String?, scope: Scope, day: LocalDate?, onDone: () -> Unit, title: String? = null, notes: String? = null) {
-    val vm: EventEditViewModel = viewModel(key = "event-edit/$calendar/$file/$recurrenceId/$scope/$day/${title.hashCode()}", factory = viewModelFactory { initializer { EventEditViewModel(repo, calendar, file, recurrenceId, scope, day, title = title, notes = notes) } })
+fun EventEditScreen(repo: CalendarRepository, calendar: String?, file: String?, recurrenceId: String?, scope: Scope, day: LocalDate?, onDone: () -> Unit, title: String? = null, notes: String? = null,
+                    time: java.time.LocalTime? = null, allDay: Boolean = false, location: String? = null) {
+    val vm: EventEditViewModel = viewModel(key = "event-edit/$calendar/$file/$recurrenceId/$scope/$day/${title.hashCode()}/$time/$allDay", factory = viewModelFactory { initializer { EventEditViewModel(repo, calendar, file, recurrenceId, scope, day, title = title, notes = notes, time = time, allDay = allDay, location = location) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(state.saved) { if (state.saved) onDone() }

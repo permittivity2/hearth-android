@@ -85,6 +85,19 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   invitations received with Yes/Maybe/No, calendars renamed/recoloured/deleted, an event moved. Contacts: photos (shown,
   set from the phone, removed), the trash emptied or one card deleted for good, and "Import from this phone": those
   contacts stay on this phone only, in a table of their own, never sent to the server.
+- **0.9.0** (hearthd 0.120.x): the mail list's **All | Unread** beside the "Updated" line (kept per folder and account;
+  the suite's mail-list has no unread filter, so it filters the phone's pages and loads older ones by itself up to 600
+  rows; the unread count stays in the title); **HTML mail** in a sandboxed WebView (no JavaScript, no files, nothing from
+  the network until "Load images" or "Always from <sender>", tracking pixels dropped, `cid:` parts from mail-attachment,
+  the app's dark colours where the mail sets none, the width fitted, pinch zoom, links handled as the text's) -- used the
+  day the suite's mail-read carries the HTML part (`html`, with `content_id` on attachments; hearthd 0.120.1 gives the
+  text only, and the app then shows the text with links, quoted lines quieter, and the unnamed image parts as pictures
+  under it); **Save to Drive** on each attachment and **Save all to Drive** (the folder "Email Attachments" or the one
+  set in Settings, made when missing, a name already there numbered, big files in parts; progress, then "Open in
+  Drive"); Settings' **Your space** (mail and drive: a bar each, "7.2 MB of 1 TB" or "No limit", own or default limit,
+  when counted); a **long press** on a message selects it as before and offers **Add to Notes**, **Add to Notes and
+  edit** and **Create calendar entry** (filled by plain rules: "tomorrow 3pm", 12/31, 31 Dec 2026, a weekday and a time;
+  else today at the next hour) or **Edit calendar entry** when the suite's calendar AI proposed one for that message.
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

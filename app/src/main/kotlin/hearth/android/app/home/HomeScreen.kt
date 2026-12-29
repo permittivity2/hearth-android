@@ -277,7 +277,15 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                 // the footer links of a mail (0.8.0): "Add this to your calendar" opens the app's event form, the suite's other pages an in-app page
                 onAddToCalendar = if (index.hasCalendar) ({ m -> nav.navigate(calendarFromMail(m)) }) else null,
                 onSuitePage = { url -> nav.navigate(SUITE_PAGE + "?url=" + Uri.encode(url)) },
-                onManageBlocked = if (index.hasBlocks) ({ nav.navigate(SettingsRoutes.BLOCKED) }) else null)
+                onManageBlocked = if (index.hasBlocks) ({ nav.navigate(SettingsRoutes.BLOCKED) }) else null,
+                // 0.9.0: Save to Drive, and the long press's Add to Notes / calendar entry
+                driveSaver = if (index.hasDrive && index.has(hearth.android.core.api.Abilities.Ids.DRIVE_MKDIR)) acct.driveSaver else null,
+                onOpenDriveFolder = { id, name -> if (id == null) nav.navigate("drive") else nav.navigate("drive/folder/$id?name=${Uri.encode(name)}") },
+                actions = hearth.android.feature.mail.MessageActions(
+                    createNote = if (index.hasNotes && index.has(hearth.android.core.api.Abilities.Ids.NOTES_CREATE)) ({ t, b -> acct.notes.create(t, b).noteId }) else null,
+                    openNote = { id, edit -> nav.navigate(if (edit) NotesRoutes.edit(id) else NotesRoutes.note(id)) },
+                    openEvent = if (index.hasCalendar) ({ p -> nav.navigate(CalendarRoutes.newEvent(p.title, p.notes, p.date, p.time, p.allDay, p.location)) }) else null,
+                ))
             composable("$SUITE_PAGE?url={url}", arguments = listOf(navArgument("url") { type = NavType.StringType; defaultValue = "" })) { entry ->
                 val url = entry.arguments?.getString("url") ?: ""
                 hearth.android.core.ui.SuitePageScreen(url, isSuite = { u -> hearth.android.feature.mail.MailLink.classify(u, acct.baseDomain) !is hearth.android.feature.mail.MailLink.External },

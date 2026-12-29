@@ -74,3 +74,24 @@ sealed interface MailLink {
         }
     }
 }
+
+/** Small text helpers of the message screen (0.9.0). */
+object MailLinks {
+    /** `mailto:ann@example.com?subject=Hi` -> "ann@example.com" (several, comma separated, stay so). */
+    fun mailtoAddress(url: String): String =
+        java.net.URLDecoder.decode(url.substringAfter(':').substringBefore('?').replace("+", "%2B"), "UTF-8").trim()
+
+    fun mailtoSubject(url: String): String? =
+        url.substringAfter('?', "").split('&').firstOrNull { it.startsWith("subject=", ignoreCase = true) }?.substringAfter('=')?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+
+    /** The ranges of the quoted lines of a text ("> ..."), each a whole line. */
+    fun quotedLines(text: String): List<IntRange> {
+        val out = mutableListOf<IntRange>()
+        var start = 0
+        for (line in text.split('\n')) {
+            if (line.trimStart().startsWith(">") && line.isNotEmpty()) out += start until start + line.length
+            start += line.length + 1
+        }
+        return out
+    }
+}

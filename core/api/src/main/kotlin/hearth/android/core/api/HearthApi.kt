@@ -71,6 +71,9 @@ interface HearthApi {
     @POST(UpcomingAbilities.Paths.DRIVE_UPLOAD_FINISH) suspend fun driveUploadFinish(@Path("id") uploadId: String): DriveItem
     @DELETE(UpcomingAbilities.Paths.DRIVE_UPLOAD_CANCEL) suspend fun driveUploadCancel(@Path("id") uploadId: String): JsonElement
 
+    // ---- the calendar's AI proposals from mail (404 with a sentence while the suite's calendar AI is off) ----
+    @GET(Abilities.Paths.CALENDAR_SUGGESTIONS) suspend fun calendarSuggestions(): CalendarSuggestions
+
     // ---- notes ----
     @GET(Abilities.Paths.NOTES_LIST) suspend fun notesList(
         @Query("q") q: String? = null,
