@@ -9,6 +9,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okhttp3.ResponseBody
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import retrofit2.http.Body
@@ -16,11 +18,36 @@ import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.PATCH
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
 /** The suite runs the address book (`contacts-*`, hearthd 0.97.0): the tab shows. */
 val AbilityIndex.hasContacts: Boolean get() = hasAll(Abilities.Ids.CONTACTS_LIST, Abilities.Ids.CONTACTS_GET)
+
+/**
+ * What the suite's index offers beyond the 0.7.0 basics (hearthd 0.120.0: photos, deleting for good): an older suite
+ * shows none of it.
+ */
+data class ContactsAbilities(
+    val photo: Boolean = true,
+    val setPhoto: Boolean = true,
+    val removePhoto: Boolean = true,
+    val destroy: Boolean = true,
+    val emptyTrash: Boolean = true,
+) {
+    companion object {
+        val ALL = ContactsAbilities()
+        val NONE = ContactsAbilities(false, false, false, false, false)
+        fun of(index: AbilityIndex) = ContactsAbilities(
+            photo = index.has(Abilities.Ids.CONTACTS_PHOTO),
+            setPhoto = index.has(Abilities.Ids.CONTACTS_SET_PHOTO),
+            removePhoto = index.has(Abilities.Ids.CONTACTS_REMOVE_PHOTO),
+            destroy = index.has(Abilities.Ids.CONTACTS_DESTROY),
+            emptyTrash = index.has(Abilities.Ids.CONTACTS_EMPTY_TRASH),
+        )
+    }
+}
 
 // ---- the API's shapes (docs/api.md "Contacts"; Hearth::Contacts::App _card_summary / _card_json) ----------------------
 
@@ -88,16 +115,25 @@ data class Contact(
     val addresses: List<PostalAddress> = emptyList(),
     val note: String? = null,
     val trashed: String? = null,
+    /** contacts-get: the photo's type and size (or its link), never its bytes. */
+    val photo: PhotoInfo? = null,
 ) {
     /** Whether this is the whole card (contacts-get) rather than the list's summary. */
     val isFull: Boolean get() = n != null
     val shownName: String get() = name.ifBlank { firstEmail ?: firstTel ?: "(no name)" }
     val isLocal: Boolean get() = uid.startsWith(LOCAL_PREFIX)
+    /** Imported from this phone's own address book: never sent to the suite (see [PhoneContactsStore]). */
+    val isPhoneOnly: Boolean get() = uid.startsWith(PHONE_PREFIX)
+    /** The card has a photo stored on it (the list says `has_photo`, the whole card its type and size). */
+    val photoStored: Boolean get() = photo?.let { it.mime != null || (it.bytes ?: 0) > 0 } ?: hasPhoto
     /** The preferred (else first) phone and email; the summary's `tel`/`email` are "" when there is none. */
     val firstTel: String? get() = (tels.firstOrNull { it.pref } ?: tels.firstOrNull())?.value?.takeIf { it.isNotBlank() } ?: tel?.takeIf { it.isNotBlank() }
     val firstEmail: String? get() = (emails.firstOrNull { it.pref } ?: emails.firstOrNull())?.value?.takeIf { it.isNotBlank() } ?: email?.takeIf { it.isNotBlank() }
 
-    companion object { const val LOCAL_PREFIX = "local-" }
+    companion object {
+        const val LOCAL_PREFIX = "local-"
+        const val PHONE_PREFIX = "phone-"
+    }
 }
 
 @Serializable
@@ -155,6 +191,13 @@ data class ContactWrite(
     val etag: String? = null,
 )
 
+@Serializable data class ConfirmBody(val confirm: Boolean = true)
+@Serializable
+data class EmptyTrashResult(@Serializable(with = LooseBoolean::class) val ok: Boolean = false, val deleted: Int = 0, val failed: Int = 0)
+@Serializable data class PhotoInfo(val mime: String? = null, val bytes: Long? = null, val uri: String? = null)
+/** contacts-set-photo / contacts-remove-photo: the card's new etag ([photo] null once removed). */
+@Serializable data class PhotoAnswer(val uid: String = "", val photo: PhotoInfo? = null, val etag: String? = null)
+
 @Serializable data class ImportRequest(val text: String, val name: String? = null, val book: String? = null)
 @Serializable
 data class ImportResult(
@@ -186,6 +229,15 @@ interface ContactsApi {
     @POST(Abilities.Paths.CONTACTS_STAR) suspend fun star(@Path("uid") uid: String): StarAnswer
     @DELETE(Abilities.Paths.CONTACTS_UNSTAR) suspend fun unstar(@Path("uid") uid: String): StarAnswer
     @POST(Abilities.Paths.CONTACTS_IMPORT) suspend fun import(@Body body: ImportRequest): ImportResult
+    /** Every card in the trash, for good (hearthd 0.120.0). */
+    @POST(Abilities.Paths.CONTACTS_EMPTY_TRASH) suspend fun emptyTrash(@Body body: ConfirmBody = ConfirmBody()): EmptyTrashResult
+    /** One card of the trash, for good; a live card answers 404. */
+    @DELETE(Abilities.Paths.CONTACTS_DESTROY) suspend fun destroy(@Path("uid") uid: String, @Query("confirm") confirm: Boolean = true): JsonElement
+    /** The photo's bytes with its own Content-Type; 404 without one. */
+    @GET(Abilities.Paths.CONTACTS_PHOTO) suspend fun photo(@Path("uid") uid: String): ResponseBody
+    /** A new photo as the body with its type (2 MB at most). */
+    @PUT(Abilities.Paths.CONTACTS_SET_PHOTO) suspend fun setPhoto(@Path("uid") uid: String, @Body image: RequestBody): PhotoAnswer
+    @DELETE(Abilities.Paths.CONTACTS_REMOVE_PHOTO) suspend fun removePhoto(@Path("uid") uid: String): PhotoAnswer
 
     companion object {
         /** This module's Retrofit over the account's client (its bearer token and refresh included). */

@@ -23,8 +23,10 @@ data class ContactsListState(
     val error: String? = null,
     val notice: String? = null,
     val pending: List<PendingOp> = emptyList(),
+    /** The contacts imported from this phone (on this phone only), mixed into the list. */
+    val phone: List<Contact> = emptyList(),
 ) {
-    val shown: List<Contact> get() = ContactFilter.apply(all, query, label, favoritesOnly)
+    val shown: List<Contact> get() = ContactFilter.apply(all + phone, query, label, favoritesOnly)
     val narrowed: Boolean get() = query.isNotBlank() || label != null || favoritesOnly
 }
 
@@ -35,11 +37,12 @@ class ContactsListViewModel(private val repo: ContactsRepository) : ViewModel() 
     init {
         viewModelScope.launch {
             val c = repo.cached()
-            _state.update { it.copy(all = c.contacts, fetchedAt = c.fetchedAt, labels = ContactFilter.labels(c.contacts), pending = repo.pending(), loading = c.fetchedAt == null) }
+            _state.update { it.copy(all = c.contacts, fetchedAt = c.fetchedAt, labels = ContactFilter.labels(c.contacts), pending = repo.pending(), loading = c.fetchedAt == null, phone = repo.phoneContacts()) }
             refresh()
         }
         // a change made on another screen (or sent by the background job): read the copy again
         viewModelScope.launch { repo.version.drop(1).collect { reread() } }
+        viewModelScope.launch { repo.phone.version.drop(1).collect { val p = repo.phoneContacts(); _state.update { it.copy(phone = p) } } }
     }
 
     private suspend fun reread() {
@@ -76,6 +79,22 @@ class ContactsListViewModel(private val repo: ContactsRepository) : ViewModel() 
         }
     }
     fun noticeShown() = _state.update { it.copy(notice = null) }
+
+    /** What the phone's address book held, read by the screen once READ_CONTACTS was granted: kept on this phone only. */
+    fun importedFromPhone(read: Result<List<Contact>>) {
+        viewModelScope.launch {
+            read.onSuccess { list ->
+                val n = repo.importFromPhone(list)
+                _state.update { it.copy(phone = repo.phoneContacts(), notice = if (n == 1) "1 contact imported, on this phone only" else "$n contacts imported, on this phone only") }
+            }.onFailure { e -> _state.update { it.copy(error = "Could not read this phone's contacts: ${e.message ?: e}") } }
+        }
+    }
+
+    fun removePhoneImports() = viewModelScope.launch {
+        val n = state.value.phone.size
+        repo.removePhoneImports()
+        _state.update { it.copy(phone = emptyList(), notice = if (n == 1) "1 phone import removed" else "$n phone imports removed") }
+    }
 }
 
 data class ContactState(
@@ -84,6 +103,10 @@ data class ContactState(
     val error: String? = null,
     val deleted: Boolean = false,
     val pending: List<PendingOp> = emptyList(),
+    /** The card's photo (a small copy), when it has one. */
+    val photo: ByteArray? = null,
+    val photoBusy: Boolean = false,
+    val notice: String? = null,
 )
 
 /** One card: the phone's copy at once, the whole card from the suite after. */
@@ -108,12 +131,40 @@ class ContactViewModel(private val repo: ContactsRepository, private val uid: St
     fun load() {
         viewModelScope.launch {
             val uid = currentUid()
-            repo.cachedContact(uid)?.let { c -> _state.update { it.copy(contact = c, loading = !c.isFull) } }
+            repo.cachedContact(uid)?.let { c -> _state.update { it.copy(contact = c, loading = !c.isFull) }; showPhoto(c, fetch = false) }
             runCatching { repo.get(uid) }
-                .onSuccess { c -> _state.update { it.copy(contact = c, loading = false, error = null, pending = repo.pending().filter { o -> o.uid == c.uid }) } }
+                .onSuccess { c -> _state.update { it.copy(contact = c, loading = false, error = null, pending = repo.pending().filter { o -> o.uid == c.uid }) }; showPhoto(c, fetch = true) }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = if (it.contact != null && e is ApiError && e.status == 0) null else e.userMessage()) } }
         }
     }
+
+    private suspend fun showPhoto(c: Contact, fetch: Boolean) {
+        val p = if (fetch) runCatching { repo.photo(c) }.getOrNull() else repo.cachedPhoto(c)
+        if (p != null || (fetch && !c.photoStored)) _state.update { it.copy(photo = p) }
+    }
+
+    /** A picked image, made to fit already ([PhotoBytes.forUpload]), as the card's photo on the suite. */
+    fun setPhoto(bytes: ByteArray?) {
+        val c = _state.value.contact ?: return
+        if (bytes == null) { _state.update { it.copy(error = "That picture could not be read.") }; return }
+        viewModelScope.launch {
+            _state.update { it.copy(photoBusy = true, error = null) }
+            runCatching { repo.setPhoto(repo.current(c.uid), bytes) }
+                .onSuccess { after -> _state.update { it.copy(contact = after.takeIf { a -> a.isFull } ?: it.contact?.copy(etag = after.etag, hasPhoto = true, photo = after.photo), photoBusy = false, photo = repo.cachedPhoto(after), notice = "Photo saved") } }
+                .onFailure { e -> _state.update { it.copy(photoBusy = false, error = e.userMessage()) } }
+        }
+    }
+
+    fun removePhoto() {
+        val c = _state.value.contact ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(photoBusy = true, error = null) }
+            runCatching { repo.removePhoto(repo.current(c.uid)) }
+                .onSuccess { after -> _state.update { it.copy(contact = it.contact?.copy(etag = after.etag, hasPhoto = false, photo = null), photoBusy = false, photo = null, notice = "Photo removed") } }
+                .onFailure { e -> _state.update { it.copy(photoBusy = false, error = e.userMessage()) } }
+        }
+    }
+    fun noticeShown() = _state.update { it.copy(notice = null) }
 
     fun star(on: Boolean) { val c = _state.value.contact ?: return; viewModelScope.launch { repo.setStar(repo.current(c.uid), on); _state.update { it.copy(contact = c.copy(starred = on)) }; runCatching { repo.sync() } } }
     fun delete() { val c = _state.value.contact ?: return; viewModelScope.launch { repo.delete(repo.current(c.uid)); _state.update { it.copy(deleted = true) }; runCatching { repo.sync() } } }
@@ -159,6 +210,20 @@ class ContactsTrashViewModel(private val repo: ContactsRepository) : ViewModel()
         _state.update { it.copy(loading = true, error = null) }
         runCatching { repo.trash() }.onSuccess { l -> _state.update { it.copy(items = l, loading = false) } }.onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
     }
+    /** Every card in the trash, for good: the suite says how many went and how many could not. */
+    fun emptyTrash() = viewModelScope.launch {
+        _state.update { it.copy(loading = true, error = null) }
+        runCatching { repo.emptyTrash() }
+            .onSuccess { r -> _state.update { it.copy(notice = "Deleted for good: ${r.deleted}" + if (r.failed > 0) ", ${r.failed} could not be deleted" else "") }; load() }
+            .onFailure { e -> _state.update { it.copy(loading = false, error = e.userMessage()) } }
+    }
+
+    fun destroy(c: Contact) = viewModelScope.launch {
+        runCatching { repo.destroy(c.uid) }
+            .onSuccess { _state.update { s -> s.copy(items = s.items.filterNot { it.uid == c.uid }, notice = "${c.shownName} deleted for good") } }
+            .onFailure { e -> _state.update { it.copy(error = e.userMessage()) } }
+    }
+
     fun restore(c: Contact) = viewModelScope.launch {
         runCatching { repo.restore(c.uid) }
             .onSuccess { _state.update { s -> s.copy(items = s.items.filterNot { it.uid == c.uid }, notice = "${c.shownName} is back") }; runCatching { repo.refresh() } }

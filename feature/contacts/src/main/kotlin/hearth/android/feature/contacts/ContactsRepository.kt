@@ -4,7 +4,11 @@ import hearth.android.core.api.ApiError
 import hearth.android.core.api.apiCall
 import hearth.android.core.api.userMessage
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.UUID
 
 /** What one drain of the waiting changes did. */
@@ -24,8 +28,17 @@ data class CachedContacts(val contacts: List<Contact>, val fetchedAt: Long?)
 class ContactsRepository(
     private val apiOf: () -> ContactsApi,
     val store: ContactsStore,
+    /** The contacts imported from this phone: shown beside the suite's cards, never sent (see [PhoneContactsStore]). */
+    val phone: PhoneContactsStore = InMemoryPhoneContactsStore(),
+    /** What the suite's index offers (photos, deleting for good); everything in tests. */
+    private val abilitiesOf: () -> ContactsAbilities = { ContactsAbilities.ALL },
+    /** A photo made small for the phone's copy (the app: a JPEG of [PhotoBytes.THUMB] px at most). */
+    private val shrink: (ByteArray) -> ByteArray = PhotoBytes::thumbnail,
     private val onQueued: () -> Unit = {},
 ) {
+    val abilities: ContactsAbilities get() = abilitiesOf()
+    /** A few photos fetched at a time while the list scrolls. */
+    private val photoGate = Semaphore(3)
     private val api: ContactsApi get() = apiOf()
     /** A card made on the phone, by the uid the suite gave it once sent: screens still holding the local one follow it. */
     private val renamed = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -48,10 +61,11 @@ class ContactsRepository(
         return store.contacts()
     }
 
-    suspend fun cachedContact(uid: String): Contact? = store.contact(uid)
+    suspend fun cachedContact(uid: String): Contact? = if (uid.startsWith(Contact.PHONE_PREFIX)) phone.get(uid) else store.contact(uid)
 
-    /** The whole card from the suite (a card still waiting to be created is the phone's own). */
+    /** The whole card from the suite (a card still waiting to be created is the phone's own; a phone import too). */
     suspend fun get(uid: String): Contact {
+        if (uid.startsWith(Contact.PHONE_PREFIX)) return phone.get(uid) ?: throw ApiError(404, "That contact is no longer imported on this phone.")
         if (uid.startsWith(Contact.LOCAL_PREFIX)) return store.contact(uid) ?: throw ApiError(404, "not found")
         val c = apiCall { api.get(uid) }
         val shown = ContactOps.applyPending(listOf(c), store.ops()).firstOrNull() ?: c
@@ -63,6 +77,71 @@ class ContactsRepository(
     suspend fun labels(): List<LabelCount> = runCatching { apiCall { api.labels() }.items }.getOrElse { ContactFilter.labels(store.contacts()) }
 
     suspend fun trash(): List<Contact> = apiCall { api.trash() }.items
+
+    /** Every card in the suite's trash deleted for good (contacts-empty-trash). */
+    suspend fun emptyTrash(): EmptyTrashResult = apiCall { api.emptyTrash(ConfirmBody(true)) }
+
+    /** One card of the trash deleted for good (contacts-destroy). */
+    suspend fun destroy(uid: String) { apiCall { api.destroy(uid, true) }; store.removePhoto(uid) }
+
+    // ---- photos (contacts-photo, contacts-set-photo, contacts-remove-photo) ----
+
+    /** A photo already on the phone for this card as it is now (its etag), or null; never asks the suite. */
+    suspend fun cachedPhoto(c: Contact): ByteArray? =
+        if (c.isPhoneOnly || c.isLocal) null else store.photo(c.uid, c.etag)?.takeIf { it.isNotEmpty() }
+
+    /**
+     * The card's photo: the phone's copy while the card's etag has not moved, else fetched once and kept small. A card
+     * without a stored photo (or a suite without contacts-photo) has none; "none" is remembered per etag too.
+     */
+    suspend fun photo(c: Contact): ByteArray? {
+        if (c.isPhoneOnly || c.isLocal) return null
+        store.photo(c.uid, c.etag)?.let { return it.takeIf { b -> b.isNotEmpty() } }
+        if (!c.photoStored || !abilities.photo) return null
+        return photoGate.withPermit {
+            store.photo(c.uid, c.etag)?.let { return@withPermit it.takeIf { b -> b.isNotEmpty() } }
+            val bytes = try {
+                apiCall { api.photo(c.uid).use { it.bytes() } }
+            } catch (e: ApiError) {
+                if (e.isNotFound) { store.putPhoto(c.uid, c.etag, ByteArray(0)); return@withPermit null }
+                throw e
+            }
+            val small = runCatching { shrink(bytes) }.getOrDefault(bytes)
+            store.putPhoto(c.uid, c.etag, small)
+            small
+        }
+    }
+
+    /**
+     * A new photo for a card on the suite (needs a connection: photos do not wait in the queue). [bytes] is what the
+     * suite takes -- JPEG, PNG, GIF or WebP, 2 MB at most ([PhotoBytes.forUpload] makes a picked image fit).
+     */
+    suspend fun setPhoto(uid: String, bytes: ByteArray, mime: String = "image/jpeg"): Contact {
+        require(!uid.startsWith(Contact.PHONE_PREFIX) && !uid.startsWith(Contact.LOCAL_PREFIX)) { "This contact is not on the suite yet." }
+        val a = apiCall { api.setPhoto(uid, bytes.toRequestBody(mime.toMediaType())) }
+        val before = store.contact(uid) ?: Contact(uid = uid)
+        val after = before.copy(etag = a.etag ?: before.etag, hasPhoto = true, photo = a.photo ?: PhotoInfo(mime = mime, bytes = bytes.size.toLong()))
+        store.putPhoto(uid, after.etag, runCatching { shrink(bytes) }.getOrDefault(bytes))
+        store.put(after)
+        return after
+    }
+
+    suspend fun removePhoto(uid: String): Contact {
+        require(!uid.startsWith(Contact.PHONE_PREFIX) && !uid.startsWith(Contact.LOCAL_PREFIX)) { "This contact is not on the suite yet." }
+        val a = apiCall { api.removePhoto(uid) }
+        val before = store.contact(uid) ?: Contact(uid = uid)
+        val after = before.copy(etag = a.etag ?: before.etag, hasPhoto = false, photo = null)
+        store.putPhoto(uid, after.etag, ByteArray(0))
+        store.put(after)
+        return after
+    }
+
+    // ---- this phone's own contacts: kept apart, never sent ----
+
+    /** The phone's address book as read now replaces the earlier import; nothing of it goes to the suite. */
+    suspend fun importFromPhone(read: List<Contact>): Int { phone.replaceAll(read); return phone.count() }
+    suspend fun removePhoneImports() = phone.clear()
+    suspend fun phoneContacts(): List<Contact> = phone.all()
     suspend fun restore(uid: String): Contact = apiCall { api.restore(uid) }.also { store.put(it) }
     suspend fun import(text: String, name: String?): ImportResult = apiCall { api.import(ImportRequest(text = text, name = name)) }
 
@@ -76,6 +155,7 @@ class ContactsRepository(
     }
 
     suspend fun update(uid: String, w: ContactWrite): Contact {
+        if (uid.startsWith(Contact.PHONE_PREFIX)) return phone.get(uid) ?: Contact(uid = uid)   // a phone import is never edited towards the suite
         val before = store.contact(uid) ?: Contact(uid = uid)
         val after = ContactOps.applyWrite(before, w)
         store.put(after)
@@ -85,17 +165,22 @@ class ContactsRepository(
 
     /** To the trash; a card that never reached the suite is simply forgotten with its waiting changes. */
     suspend fun delete(uid: String) {
+        if (uid.startsWith(Contact.PHONE_PREFIX)) return   // "Remove phone imports" removes those
         store.remove(uid)
         if (uid.startsWith(Contact.LOCAL_PREFIX)) { store.ops().filter { it.uid == uid }.forEach { store.removeOp(it.id) }; return }
         queue(PendingOp(kind = PendingOp.DELETE, uid = uid))
     }
 
     suspend fun setStar(uid: String, on: Boolean) {
+        if (uid.startsWith(Contact.PHONE_PREFIX)) return
         store.contact(uid)?.let { store.put(it.copy(starred = on)) }
         queue(PendingOp(kind = if (on) PendingOp.STAR else PendingOp.UNSTAR, uid = uid))
     }
 
-    private suspend fun queue(op: PendingOp) { store.addOp(op); onQueued() }
+    private suspend fun queue(op: PendingOp) {
+        require(!op.uid.startsWith(Contact.PHONE_PREFIX)) { "a phone import is never sent" }
+        store.addOp(op); onQueued()
+    }
 
     suspend fun pending(): List<PendingOp> = store.ops()
 
