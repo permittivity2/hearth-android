@@ -111,6 +111,13 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   "name (2).ext") and says so with an Open action; Open opens it from the app's cache through the chooser. **Unread**
   asks the suite (`mail-list unseen=1`) where it can, the phone's filter otherwise. **Edit calendar entry** saves the
   suite's proposal with the edited fields (save-suggestion), matched to the mail by its mailbox and uid or Message-ID.
+- **0.11.0**: **Archive by swipe fixed** -- on a phone, a swipe right left "Archive?" open and a tap on it did nothing
+  (the finger's last moves could cancel the settling step that made the bar tappable); now the bar is tappable whenever
+  it shows, a swipe past 60 % of the row archives at once, and every archive or move says "Archived" with **Undo** (the
+  message goes back by its new uid). The message goes to the account's archive folder (the folder the suite marks
+  `archive`, else one named Archive); an account without one gets it made by the suite on the first archive. A row moved
+  away never comes back from a list answer asked before the move. The images bar's button reads "Always show images /
+  from <sender>" on two lines.
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

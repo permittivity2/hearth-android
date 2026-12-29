@@ -23,8 +23,10 @@ sealed interface MailEvent {
     data class Flags(val mailbox: String, val uids: Set<Long>, val seen: Boolean? = null, val flagged: Boolean? = null, val unseenDelta: Int = 0) : MailEvent
     /** [uids] left [mailbox] for [to] (null: deleted for good); [unseen] of them were unread. [op] names the change. */
     data class Removed(val op: Long, val mailbox: String, val uids: Set<Long>, val to: String?, val unseen: Int) : MailEvent
-    /** The suite did what [op] said. */
-    data class Confirmed(val op: Long, val notice: String? = null) : MailEvent
+    /** The suite did what [op] said; [undo] when the change can be taken back (a move whose new uids the suite told). */
+    data class Confirmed(val op: Long, val notice: String? = null, val undo: UndoMove? = null) : MailEvent
+    /** Messages are back in [mailbox] (an Undo): [headers] carry the uids they have there now. */
+    data class Restored(val mailbox: String, val headers: List<MailHeader>, val from: String?) : MailEvent
     /** The suite refused [op] for [uids] (all or some): they come back, with the reason. */
     data class RolledBack(val op: Long, val uids: Set<Long>, val reason: String) : MailEvent
     /** A sentence for the person (a flag change the suite refused). */
@@ -32,7 +34,13 @@ sealed interface MailEvent {
 }
 
 /** A removal the suite has not confirmed: the rows it took off the list, to put back if it is refused. */
-data class PendingRemoval(val mailbox: String, val to: String?, val headers: List<MailHeader>, val unseen: Int)
+data class PendingRemoval(val mailbox: String, val to: String?, val headers: List<MailHeader>, val unseen: Int, val uids: Set<Long> = headers.map { it.uid }.toSet())
+
+/** A move the suite confirmed, said so it can be taken back: [moved] = the uid each message had in [from] -> its uid in [to]. */
+data class UndoMove(val from: String, val to: String, val moved: Map<Long, Long>)
+
+/** The snackbar's offer after a move (0.11.0): [text] ("Archived") with Undo; [headers] are the rows as they were. */
+data class UndoOffer(val op: Long, val text: String, val undo: UndoMove, val headers: List<MailHeader>)
 
 /**
  * The bus the mail screens share, and a scope that outlives them: a message moved from its own screen is confirmed
@@ -74,10 +82,28 @@ fun MailListState.applyEvent(e: MailEvent): MailListState = when (e) {
             total = if (here) (total - gone.size).coerceAtLeast(0) else total,
             selected = selected - e.uids,
             mailboxes = mailboxes.adjust(e.mailbox, -n, -e.unseen.toLong()).adjust(e.to, n, e.unseen.toLong()),
-            pending = pending + (e.op to PendingRemoval(e.mailbox, e.to, gone, e.unseen)),
+            pending = pending + (e.op to PendingRemoval(e.mailbox, e.to, gone, e.unseen, e.uids)),
         )
     }
-    is MailEvent.Confirmed -> copy(pending = pending - e.op, notice = e.notice ?: notice)
+    is MailEvent.Confirmed -> {
+        val p = pending[e.op]
+        // the uids gone for good from their folder: an answer of the suite asked before the move never brings them back
+        val goneNow = if (p == null) gone else gone + (p.mailbox to (gone[p.mailbox].orEmpty() + p.uids))
+        val offer = if (e.undo != null && p != null && p.headers.isNotEmpty()) UndoOffer(e.op, e.notice ?: "Moved to ${e.undo.to}", e.undo, p.headers) else null
+        copy(pending = pending - e.op, gone = goneNow, undo = offer ?: undo, notice = if (offer != null) notice else e.notice ?: notice)
+    }
+    is MailEvent.Restored -> {
+        val here = e.mailbox == mailbox
+        val n = e.headers.size.toLong()
+        val unseenBack = e.headers.count { !it.flags.seen }.toLong()
+        copy(
+            items = if (here) (items + e.headers.filter { b -> items.none { it.uid == b.uid } }).sortedByDescending { it.uid } else items,
+            total = if (here) total + e.headers.size else total,
+            mailboxes = mailboxes.adjust(e.mailbox, n, unseenBack).adjust(e.from, -n, -unseenBack),
+            // the list keeps its place by row, so a row put back above the first one shown would stay out of sight
+            restored = if (here) e.headers.maxOfOrNull { it.uid } ?: restored else restored,
+        )
+    }
     is MailEvent.RolledBack -> {
         val p = pending[e.op]
         if (p == null) copy(error = e.reason)
@@ -100,7 +126,7 @@ fun MailListState.applyEvent(e: MailEvent): MailListState = when (e) {
 
 /** A fresh answer of the suite, without the rows the phone has moved away and the suite not yet confirmed. */
 fun MailListState.withoutPending(headers: List<MailHeader>): List<MailHeader> {
-    val away = pending.values.filter { it.mailbox == mailbox }.flatMap { p -> p.headers.map { it.uid } }.toSet()
+    val away = pending.values.filter { it.mailbox == mailbox }.flatMap { p -> p.uids }.toSet() + gone[mailbox].orEmpty()
     return if (away.isEmpty()) headers else headers.filterNot { it.uid in away }
 }
 

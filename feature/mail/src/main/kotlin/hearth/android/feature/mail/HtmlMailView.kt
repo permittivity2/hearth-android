@@ -155,9 +155,15 @@ fun RemoteImagesBar(count: Int, sender: String?, onLoad: () -> Unit, onAlways: (
             Text(if (count == 1) "1 remote image is hidden: loading it tells the sender you read this." else "$count remote images are hidden: loading them tells the sender you read this.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
         }
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onLoad, modifier = Modifier.testTag("load-images")) { Text("Load images") }
-            if (onAlways != null && sender != null) TextButton(onClick = onAlways, modifier = Modifier.testTag("always-images")) { Text("Always from $sender", maxLines = 1) }
+            // 0.11.0: two lines that wrap on a phone ("Always from" alone had been all of it that fit)
+            if (onAlways != null && sender != null) TextButton(onClick = onAlways, modifier = Modifier.weight(1f).testTag("always-images")) {
+                Column {
+                    Text("Always show images", maxLines = 1)
+                    Text("from $sender", style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 }

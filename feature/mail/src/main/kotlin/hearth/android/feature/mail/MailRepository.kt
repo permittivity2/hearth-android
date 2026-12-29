@@ -139,16 +139,20 @@ class MailRepository(
 
     /** Moves messages to [to] (Archive is a move): gone from the list at once, back with the reason if the suite refuses. */
     fun moveAway(mailbox: String, uids: Set<Long>, unseen: Int, to: String, done: String = "Moved to $to"): Long =
-        removeAway(mailbox, uids, unseen, to, done) { uid -> apiCall { client.api.mailMove(uid, MoveMailRequest(mailbox = mailbox, to = to)) } }
+        removeAway(mailbox, uids, unseen, to, done, undoable = true) { uid -> apiCall { client.api.mailMove(uid, MoveMailRequest(mailbox = mailbox, to = to)) }.newUid }
 
     /** Trashes messages (`mail-delete`: to the Trash, or gone for good from the Trash itself), the same way. [mailboxes] names the Trash. */
     fun trashAway(mailbox: String, uids: Set<Long>, unseen: Int, mailboxes: List<Mailbox>): Long {
         val trash = mailboxes.firstOrNull { it.role.equals("trash", ignoreCase = true) }?.name ?: mailboxes.firstOrNull { it.name.equals("Trash", ignoreCase = true) }?.name
         val forGood = trash != null && trash == mailbox
-        return removeAway(mailbox, uids, unseen, if (forGood) null else (trash ?: "Trash"), if (forGood) "Deleted" else "Moved to ${trash ?: "Trash"}") { uid -> apiCall { client.api.mailDelete(uid, mailbox) } }
+        return removeAway(mailbox, uids, unseen, if (forGood) null else (trash ?: "Trash"), if (forGood) "Deleted" else "Moved to ${trash ?: "Trash"}") { uid -> apiCall { client.api.mailDelete(uid, mailbox) }; null }
     }
 
-    private fun removeAway(mailbox: String, uids: Set<Long>, unseen: Int, to: String?, done: String, call: suspend (Long) -> Unit): Long {
+    /**
+     * Takes messages off [mailbox] at once and asks the suite after. [call] answers the message's new uid where it went
+     * (mail-move's `new_uid`), so an [undoable] change offers Undo once every message's new uid is known.
+     */
+    private fun removeAway(mailbox: String, uids: Set<Long>, unseen: Int, to: String?, done: String, undoable: Boolean = false, call: suspend (Long) -> Long?): Long {
         val op = live.nextOp()
         if (uids.isEmpty()) return op
         live.emit(MailEvent.Removed(op, mailbox, uids, to, unseen))
@@ -158,8 +162,13 @@ class MailRepository(
             runCatching { cache.adjustCounts(mailbox, messages = -uids.size.toLong(), unseen = -unseen.toLong()) }
             if (to != null) runCatching { cache.adjustCounts(to, messages = uids.size.toLong(), unseen = unseen.toLong()) }
             var why: Throwable? = null
-            val refused = uids.filter { uid -> runCatching { call(uid) }.onFailure { why = why ?: it }.isFailure }.toSet()
-            if (refused.isEmpty()) { live.emit(MailEvent.Confirmed(op, if (uids.size == 1) done else "$done: ${plural(uids.size)}")); return@launch }
+            val moved = HashMap<Long, Long>()
+            val refused = uids.filter { uid -> runCatching { call(uid) }.onSuccess { n -> if (n != null) moved[uid] = n }.onFailure { why = why ?: it }.isFailure }.toSet()
+            if (refused.isEmpty()) {
+                val undo = if (undoable && to != null && moved.size == uids.size) UndoMove(from = mailbox, to = to, moved = moved) else null
+                live.emit(MailEvent.Confirmed(op, if (uids.size == 1) done else "$done: ${plural(uids.size)}", undo))
+                return@launch
+            }
             val back = kept.filter { it.uid in refused }
             runCatching { cache.addHeaders(mailbox, back) }
             val unseenBack = if (kept.isEmpty()) unseen.toLong() else back.count { !it.flags.seen }.toLong()
@@ -168,6 +177,35 @@ class MailRepository(
             live.emit(MailEvent.RolledBack(op, refused, "Could not do it for ${plural(refused.size)}: ${why?.userMessage()}"))
         }
         return op
+    }
+
+    /**
+     * Undo of a move (0.11.0): each message goes back from [UndoMove.to] to [UndoMove.from] by mail-move and shows in
+     * that list again with the uid it has there now; one the suite refuses is said in its words and stays where it is.
+     */
+    fun moveBack(undo: UndoMove, headers: List<MailHeader>): kotlinx.coroutines.Job = live.launch {
+        val byUid = headers.associateBy { it.uid }
+        var why: Throwable? = null
+        val back = ArrayList<MailHeader>()
+        var unknown = 0
+        for ((old, now) in undo.moved) {
+            runCatching { apiCall { client.api.mailMove(now, MoveMailRequest(mailbox = undo.to, to = undo.from)) } }
+                .onSuccess { r -> val h = byUid[old]; val n = r.newUid; if (h != null && n != null) back += h.copy(uid = n) else unknown++ }
+                .onFailure { why = why ?: it }
+        }
+        if (back.isNotEmpty()) {
+            runCatching { cache.addHeaders(undo.from, back) }
+            val unseenBack = back.count { !it.flags.seen }.toLong()
+            runCatching { cache.adjustCounts(undo.from, messages = back.size.toLong(), unseen = unseenBack) }
+            runCatching { cache.adjustCounts(undo.to, messages = -back.size.toLong(), unseen = -unseenBack) }
+            live.emit(MailEvent.Restored(undo.from, back, undo.to))
+        }
+        val failed = undo.moved.size - back.size - unknown
+        when {
+            failed > 0 -> live.emit(MailEvent.Failed("Could not put back ${plural(failed)}: ${why?.userMessage()}"))
+            unknown > 0 -> live.emit(MailEvent.Failed("Back in ${undo.from}; refresh to see ${if (unknown == 1) "it" else "them"}."))
+            else -> live.emit(MailEvent.Failed(if (back.size == 1) "Back in ${undo.from}" else "Back in ${undo.from}: ${plural(back.size)}"))
+        }
     }
 
     /** Plain text out, JSON (`mail-send`). */

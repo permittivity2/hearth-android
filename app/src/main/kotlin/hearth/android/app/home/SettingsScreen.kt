@@ -113,7 +113,7 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
                     modifier = Modifier.clickable { folderDialog = true }.testTag("settings-attachment-folder"))
                 val senders = acct.mailPrefs.imageSenders()
                 ListRow(if (senders.isEmpty()) "Remote images: asked each time" else "Remote images load from ${senders.size} sender${if (senders.size == 1) "" else "s"}",
-                    subtitle = "A mail's remote images stay hidden until you load them (they tell the sender you read it); \"Always from\" adds a sender here.",
+                    subtitle = "A mail's remote images stay hidden until you load them (they tell the sender you read it); \"Always show images\" adds a sender here.",
                     modifier = Modifier.clickable(enabled = senders.isNotEmpty()) { sendersDialog = true })
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }

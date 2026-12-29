@@ -62,6 +62,12 @@ data class MailListState(
     val noteMade: Long? = null,
     /** A message being read for a note or an event ("Reading the message"). */
     val working: Boolean = false,
+    /** Per folder, the uids moved or deleted from it and confirmed by the suite: an answer asked before never shows them again. */
+    val gone: Map<String, Set<Long>> = emptyMap(),
+    /** The move just confirmed, offered back by the snackbar's Undo (0.11.0). */
+    val undo: UndoOffer? = null,
+    /** A row an Undo put back: the list scrolls to it once. */
+    val restored: Long? = null,
 ) {
     /** The rows the list shows: every row, or under Unread the unread ones (and those just read from here). */
     val shown: List<MailHeader> get() = if (unreadOnly && hits == null) items.filter { !it.flags.seen || it.uid in keptRead } else items
@@ -95,7 +101,14 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
 
     init {
         viewModelScope.launch { repo.cache.outboxWatch().collect { rows -> _state.update { it.copy(outboxPending = rows.count { r -> !r.isSent }) } } }
-        viewModelScope.launch { repo.live.events.collect { e -> _state.update { it.applyEvent(e) } } }
+        viewModelScope.launch {
+            repo.live.events.collect { e ->
+                _state.update { it.applyEvent(e) }
+                // a folder the suite has just made (the first Archive of an account without one): the folder list learns it
+                if (e is MailEvent.Confirmed && e.undo != null && _state.value.mailboxes.isNotEmpty() && _state.value.mailboxes.none { it.name == e.undo.to })
+                    runCatching { repo.mailboxes() }.onSuccess { boxes -> _state.update { it.copy(mailboxes = boxes) } }
+            }
+        }
         openFromCacheThenRefresh()
     }
 
@@ -240,6 +253,16 @@ class MailListViewModel(private val repo: MailRepository, initialMailbox: String
     }
 
     fun clearNotice() { _state.update { it.copy(notice = null) } }
+
+    /** The snackbar of a move was shown (taken or not): it is not offered again. */
+    fun restoredShown() { _state.update { it.copy(restored = null) } }
+    fun undoShown(op: Long) { _state.update { if (it.undo?.op == op) it.copy(undo = null) else it } }
+
+    /** Undo of a move: the messages go back where they were and show there again once the suite has moved them. */
+    fun undo(offer: UndoOffer) { repo.moveBack(offer.undo, offer.headers) }
+
+    /** Where Archive goes for this account, and whether the folder shown is that one (no swipe to archive there). */
+    val archiveTarget: String get() = archiveFolder(_state.value.mailboxes)
 
     // ---- the long press (0.9.0): the row is selected as before, and a menu offers the message's other lives ----
 

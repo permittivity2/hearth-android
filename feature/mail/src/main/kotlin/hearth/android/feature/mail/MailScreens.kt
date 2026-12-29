@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
+import androidx.compose.ui.layout.onSizeChanged
 import hearth.android.core.api.userMessage
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
@@ -154,6 +155,17 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
     var revealed by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
+    LaunchedEffect(state.restored) {
+        state.restored?.let { uid -> state.shown.indexOfFirst { it.uid == uid }.takeIf { it >= 0 }?.let { listState.animateScrollToItem(it) }; vm.restoredShown() }
+    }
+    // a move the suite confirmed (Archive, Move to): "Archived" with Undo (0.11.0)
+    LaunchedEffect(state.undo) {
+        state.undo?.let { offer ->
+            val r = snackbar.showSnackbar(offer.text, actionLabel = "Undo", duration = androidx.compose.material3.SnackbarDuration.Long)
+            vm.undoShown(offer.op)
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undo(offer)
+        }
+    }
     LaunchedEffect(state.noteMade) {
         state.noteMade?.let { id ->
             val r = snackbar.showSnackbar("Added to Notes", actionLabel = "Open", duration = androidx.compose.material3.SnackbarDuration.Long)
@@ -232,7 +244,7 @@ fun MailListScreen(repo: MailRepository, onOpen: (mailbox: String, uid: Long) ->
                         items(shown, key = { it.uid }) { h ->
                             SwipeToArchive(
                                 revealed = revealed == h.uid,
-                                enabled = !state.selecting,
+                                enabled = !state.selecting && state.mailbox != vm.archiveTarget,
                                 onReveal = { revealed = h.uid },
                                 onHide = { if (revealed == h.uid) revealed = null },
                                 onArchive = { revealed = null; vm.archive(h) },
@@ -371,43 +383,71 @@ fun SelectionBar(count: Int, onClose: () -> Unit, onRead: () -> Unit, onUnread: 
 }
 
 /**
- * A row that slides right to archive: let go past the middle of the button's width and it stays open on "Archive?" in
- * the uncovered space -- a tap there archives; a tap on the row, a swipe back or five seconds and it closes.
+ * A row that slides right to archive (0.11.0). Let go past a third of the bar's width and it stays open on "Archive?" in
+ * the uncovered space: a tap there archives; a tap on the row, a swipe back or five seconds close it. Let go past
+ * [FULL_SWIPE] of the row's width and it archives straight away (the list offers Undo).
+ *
+ * 0.3.0-0.10.0 kept the finger's position in an Animatable moved by a coroutine per move event; on a phone the last of
+ * those could run after the finger lifted and cancel the settling animation, and with it the call that made the bar
+ * tappable: the bar stayed open and a tap on it did nothing. Now the finger's position is plain state, the bar is
+ * tappable whenever it shows, and the row is told open or closed before any animation runs.
  */
 @Composable
 fun SwipeToArchive(revealed: Boolean, enabled: Boolean, onReveal: () -> Unit, onHide: () -> Unit, onArchive: () -> Unit, content: @Composable () -> Unit) {
     val density = LocalDensity.current
     val revealPx = with(density) { 132.dp.toPx() }
-    val offset = remember { Animatable(0f) }
+    var widthPx by remember { mutableStateOf(0) }
+    val fullPx = if (widthPx > 0) maxOf(revealPx * 1.5f, widthPx * FULL_SWIPE) else Float.MAX_VALUE
+    val settle = remember { Animatable(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragX by remember { mutableStateOf(0f) }
+    val x = if (dragging) dragX else settle.value
     val scope = rememberCoroutineScope()
     LaunchedEffect(revealed) {
-        offset.animateTo(if (revealed) revealPx else 0f)
-        if (revealed) { kotlinx.coroutines.delay(5000); onHide() }
+        if (revealed) {
+            if (!dragging) runCatching { settle.animateTo(revealPx) }
+            kotlinx.coroutines.delay(5000); onHide()
+        } else if (!dragging && settle.value != 0f) runCatching { settle.animateTo(0f) }
     }
-    Box(Modifier.fillMaxWidth()) {
-        if (offset.value > 0.5f) Row(Modifier.matchParentSize().background(MaterialTheme.colorScheme.secondaryContainer), verticalAlignment = Alignment.CenterVertically) {
+    val full = x >= fullPx
+    Box(Modifier.fillMaxWidth().onSizeChanged { widthPx = it.width }) {
+        if (x > 0.5f) Row(Modifier.matchParentSize().background(if (full) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer), verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.fillMaxHeight().width(with(density) { offset.value.toDp() }).clickable(enabled = revealed, onClick = onArchive).testTag("archive-confirm").padding(horizontal = 16.dp),
+                Modifier.fillMaxHeight().width(with(density) { x.toDp() })
+                    .clickable(enabled = !dragging && x > revealPx * 0.33f, onClickLabel = "Archive", onClick = onArchive)
+                    .testTag("archive-confirm").padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Default.Archive, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                val tint = if (full) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                Icon(Icons.Default.Archive, contentDescription = null, tint = tint)
                 Spacer(Modifier.width(8.dp))
-                Text("Archive?", color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                Text(if (full) "Archive" else "Archive?", color = tint, maxLines = 1, style = MaterialTheme.typography.labelLarge)
             }
         }
         Box(
-            Modifier.offset { IntOffset(offset.value.roundToInt(), 0) }.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+            Modifier.offset { IntOffset(x.roundToInt(), 0) }.fillMaxWidth().background(MaterialTheme.colorScheme.background)
                 .draggable(
                     orientation = Orientation.Horizontal,
                     enabled = enabled,
-                    state = rememberDraggableState { d -> scope.launch { offset.snapTo((offset.value + d).coerceIn(0f, revealPx * 1.6f)) } },
+                    state = rememberDraggableState { d -> dragX = (dragX + d).coerceIn(0f, if (widthPx > 0) widthPx.toFloat() else revealPx * 1.6f) },
+                    onDragStarted = { dragX = settle.value; dragging = true; scope.launch { settle.stop() } },
                     onDragStopped = {
-                        if (offset.value > revealPx * 0.5f) { offset.animateTo(revealPx); onReveal() } else { offset.animateTo(0f); onHide() }
+                        val at = dragX
+                        settle.snapTo(at)
+                        dragging = false
+                        when {
+                            at >= fullPx -> { onArchive(); runCatching { settle.animateTo(widthPx.toFloat()) }; kotlinx.coroutines.delay(1500); runCatching { settle.animateTo(0f) } }
+                            at > revealPx * 0.33f -> { onReveal(); runCatching { settle.animateTo(revealPx) } }
+                            else -> { onHide(); runCatching { settle.animateTo(0f) } }
+                        }
                     },
                 ),
         ) { content() }
     }
 }
+
+/** How far across the row (a share of its width) a swipe archives without the "Archive?" step. */
+const val FULL_SWIPE = 0.6f
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable

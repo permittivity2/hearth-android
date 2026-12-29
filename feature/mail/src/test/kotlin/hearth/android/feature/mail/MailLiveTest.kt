@@ -69,12 +69,13 @@ class MailLiveTest {
         assertTrue(s.pending.isEmpty())
     }
 
-    @Test fun `a refreshed answer leaves out what was moved and not yet confirmed until the confirmation`() {
+    @Test fun `a refreshed answer leaves out what was moved, before and after the confirmation`() {
         var s = list().applyEvent(MailEvent.Removed(1, "INBOX", setOf(3L), to = "Archive", unseen = 1))
         assertEquals(listOf(2L, 1L), s.withoutPending(listOf(h(3), h(2), h(1))).map { it.uid })
         s = s.applyEvent(MailEvent.Confirmed(1, "Archived"))
         assertEquals("Archived", s.notice)
-        assertEquals(listOf(3L, 2L, 1L), s.withoutPending(listOf(h(3), h(2), h(1))).map { it.uid })
+        // 0.11.0: an answer asked before the move and arriving after it never brings the row back (a moved uid never returns)
+        assertEquals(listOf(2L, 1L), s.withoutPending(listOf(h(3), h(2), h(1))).map { it.uid })
     }
 
     @Test fun `a move from the message's own screen still moves the counts back on a refusal`() {

@@ -106,7 +106,8 @@ class MailEnhancementsTest {
         }
         compose.waitUntil(10_000) { runCatching { compose.onNodeWithTag("html-mail").assertIsDisplayed() }.isSuccess }
         compose.onNodeWithText("1 remote image is hidden", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Always from ann@example.com").assertIsDisplayed()
+        compose.onNodeWithText("Always show images").assertIsDisplayed()
+        compose.onNodeWithText("from ann@example.com").assertIsDisplayed()
         compose.onNodeWithTag("load-images").performClick()
         assertTrue(loaded)
         compose.onNodeWithTag("images-bar").assertDoesNotExist()
