@@ -17,16 +17,22 @@ object RelayRig {
     val base: String? get() = InstrumentationRegistry.getArguments().getString("relay")
     fun need(): String { val b = base; assumeTrue("no relay stub given (-e relay ...)", b != null); return b!! }
 
-    fun http(address: String, gate: (okhttp3.Request) -> Int? = { null }): OkHttpClient = OkHttpClient.Builder()
+    fun http(address: String, gate: (okhttp3.Request) -> Int? = { null }): OkHttpClient =
+        httpAnswering(address) { r -> gate(r)?.let { it to """{"error":"the test says $it"}""" } }
+
+    /** As [http], the test answering a call itself with a status and a body (the relay's 403 `needs: code` ...). */
+    fun httpAnswering(address: String, answer: (okhttp3.Request) -> Pair<Int, String>?): OkHttpClient = OkHttpClient.Builder()
         .addInterceptor { c ->
-            // a test may answer a call itself (a status) instead of the relay: an outage on one path
             val r = c.request()
-            val status = gate(r)
-            if (status != null) okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1).code(status).message("test")
-                .body(okhttp3.ResponseBody.Companion.run { """{"error":"the test says $status"}""".toResponseBody(null) }).build()
+            val a = answer(r)
+            if (a != null) okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1).code(a.first).message("test")
+                .header("Retry-After", "120").body(a.second.toResponseBody(null)).build()
             else c.proceed(r.newBuilder().header("Authorization", "Bearer $address").build())
         }
         .build()
+
+    /** The body of a request, read for the test's eyes (never logged). */
+    fun bodyOf(r: okhttp3.Request): String = runCatching { okio.Buffer().also { r.body?.writeTo(it) }.readUtf8() }.getOrDefault("")
 
     val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     fun dir(): File = File(context.noBackupFilesDir, "chat-test").also { it.mkdirs() }
@@ -38,12 +44,24 @@ class TestBoot(@Volatile var id: String = "boot-1") : BootIdProvider { override 
 /** A transport whose DELETE can be refused (a removal that fails: tried again at the next start). */
 class GateTransport(private val inner: ChatTransport) : ChatTransport {
     @Volatile var refuseDelete = false
+    /** Drop items of a `chat-changes`/`chat-wait` page (a relay that hides a commit from this device). */
+    @Volatile var dropItem: ((kotlinx.serialization.json.JsonObject) -> Boolean)? = null
+    /** Answer `PUT /chat/identity` (body in, a refusal out: status and JSON), as hearthd 0.144.0 does. */
+    @Volatile var identityGate: ((String) -> Pair<Int, String>?)? = null
     override var device: String?
         get() = inner.device
         set(v) { inner.device = v }
     override suspend fun call(method: String, path: String, body: String?, longPoll: Boolean): String {
         if (refuseDelete && method == "DELETE") throw hearth.android.core.api.ApiError(0, "no connection")
-        return inner.call(method, path, body, longPoll)
+        if (method == "PUT" && path == "/identity") identityGate?.invoke(body ?: "")?.let { (st, b) -> throw RelayWords.refine(hearth.android.core.api.ApiError.from(st, b), "120") }
+        val answer = inner.call(method, path, body, longPoll)
+        val drop = dropItem
+        if (drop != null && (path.startsWith("/changes") || path.startsWith("/wait"))) {
+            val o = kotlinx.serialization.json.Json.parseToJsonElement(answer) as kotlinx.serialization.json.JsonObject
+            val items = (o["items"] as? kotlinx.serialization.json.JsonArray).orEmpty().filter { !drop(it as kotlinx.serialization.json.JsonObject) }
+            return kotlinx.serialization.json.JsonObject(o + ("items" to kotlinx.serialization.json.JsonArray(items))).toString()
+        }
+        return answer
     }
 }
 
