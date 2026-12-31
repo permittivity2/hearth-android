@@ -232,15 +232,14 @@ Gradle at the JDK it provisioned: `export JAVA_HOME=$HOME/.gradle/jdks/eclipse_a
 Studio brings its own). The AVD `hearth-m0` (Android 17, API 37, x86_64) is there: `emulator -avd hearth-m0`, then
 `adb install -r app/build/outputs/apk/debug/app-debug.apk`; on a phone with USB debugging the same `adb install`.
 
-**Chat's core** is not in this repository (its releases are not hosted yet): run `tools/fetch-chat-core.sh` once
-(`HEARTH_CHAT_CORE_URL` = a directory or URL holding `hearth-chat-core-<v>.aar` and `.pom`; default
-`~/hearth-core-art/<version>`). It checks both files against `third_party/hearth-chat-core.pin`, and Gradle checks
+**Chat's core** ([hearth-chat-core](https://github.com/permittivity2/hearth-chat-core), public) is not committed here:
+run `tools/fetch-chat-core.sh` once; it downloads `hearth-chat-core-<v>.aar` and `.pom` from the core's GitHub release
+(`url=` in the pin; a directory or another https URL as the argument or `HEARTH_CHAT_CORE_URL` instead). It checks both files against `third_party/hearth-chat-core.pin`, and Gradle checks
 them again. Chat's device tests run the real core against the core's relay stub:
 `RELAY_JS=<hearth-chat-core>/tests/relay-stub/relay.mjs tools/chat-device-tests.sh` (`docs/chat.md`).
 
 CI (`.github/workflows/android.yml`) runs the unit tests and builds the debug APK on every push; the APK is the
-run's `hearth-debug-apk` artifact. Its "hearth-chat-core" step needs the repository variable `HEARTH_CHAT_CORE_URL`
-(not set until the core's hosting is decided: the step fails without it).
+run's `hearth-debug-apk` artifact. Its "hearth-chat-core" step downloads the pinned core from its public release.
 
 ## Forking
 `gradle.properties` holds the knobs (`docs/forking.md`):

@@ -5,8 +5,10 @@
 version=0.1.2
 aar.sha256=db7a8c3a0c2fb8b511dfeffec7d2caacb202c11b051389966495b4365c645674
 pom.sha256=6e1bfd5c0a3988f689202f1d1a04e379c068551a99fdacd104b210037df2a04f
-# where these came from: the private release hearth-chat-v0.1.2 (SHA256SUMS-mobile); sources.jar 01b6d1e48c0174b8a30e779e55907491ddc795371f09b1a9ee5793b796f23c09
+# where these came from: the public release hearth-chat-v0.1.2 (SHA256SUMS-mobile); sources.jar 01b6d1e48c0174b8a30e779e55907491ddc795371f09b1a9ee5793b796f23c09
 source.release=hearth-chat-v0.1.2
+# where tools/fetch-chat-core.sh downloads them by default (https only; the hashes above decide)
+url=https://github.com/permittivity2/hearth-chat-core/releases/download/hearth-chat-v0.1.2
 # JNA (Maven Central), the core's one dependency; sha256 from docs/mobile-bindings.md of the core
 jna.version=5.19.1
 jna.aar.sha256=b57125cb7d16253f0d65a80f7d3a4c3664effa711b8bdbb7f87fb572ce1624ed

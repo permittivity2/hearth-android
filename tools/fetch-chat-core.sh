@@ -3,27 +3,26 @@
 # third_party/maven/com/silverliningsllc/hearth/hearth-chat-core/<version>/, after checking each file's sha256 against
 # third_party/hearth-chat-core.pin. Any other bytes are refused and nothing is left behind.
 #
-# The source (HEARTH_CHAT_CORE_URL, or the first argument):
-#   - a directory or file:// URL holding hearth-chat-core-<v>.aar and .pom (the default: ~/hearth-core-art/<version>,
-#     the core's tools/build-android.sh output copied to the build machine), or
-#   - an https:// base URL serving the same two files.
-# The hosting of the core's releases is not decided yet (the core's repository is private). When it is, the default
-# becomes that URL, for example https://projects.silverliningsllc.com/maven/com/silverliningsllc/hearth/hearth-chat-core/<v>/
-# (a static Maven layout), and CI runs this script before Gradle. Until then CI has no source and the chat module cannot
-# build there.
+# The source (the first argument, else HEARTH_CHAT_CORE_URL, else url= in the pin):
+#   - by default the core's public GitHub release, url= in third_party/hearth-chat-core.pin
+#     (https://github.com/permittivity2/hearth-chat-core/releases/download/hearth-chat-v<version>), over https only, or
+#   - a directory or file:// URL holding hearth-chat-core-<v>.aar and .pom (a build machine's local copy, e.g. the
+#     core's tools/build-android.sh output), or another https:// base URL serving the same two files.
+# Whatever the source, the sha256 pins decide: other bytes are refused.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PIN="$ROOT/third_party/hearth-chat-core.pin"
 pin() { sed -n "s/^$1=//p" "$PIN" | head -1; }
 V=$(pin version); AAR_SHA=$(pin aar.sha256); POM_SHA=$(pin pom.sha256)
 [ -n "$V" ] && [ -n "$AAR_SHA" ] && [ -n "$POM_SHA" ] || { echo "fetch-chat-core: $PIN lacks version/aar.sha256/pom.sha256" >&2; exit 2; }
-SRC=${1:-${HEARTH_CHAT_CORE_URL:-$HOME/hearth-core-art/$V}}
+SRC=${1:-${HEARTH_CHAT_CORE_URL:-$(pin url)}}
+[ -n "$SRC" ] || { echo "fetch-chat-core: no source (no argument, no HEARTH_CHAT_CORE_URL, no url= in $PIN)" >&2; exit 2; }
 DEST="$ROOT/third_party/maven/com/silverliningsllc/hearth/hearth-chat-core/$V"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 get() { # get NAME -> $TMP/NAME
   case "$SRC" in
-    https://*) curl -fsS --proto '=https' --tlsv1.2 -o "$TMP/$1" "${SRC%/}/$1" ;;
+    https://*) curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 -o "$TMP/$1" "${SRC%/}/$1" ;;
     http://*) echo "fetch-chat-core: refusing a plain http:// source" >&2; exit 2 ;;
     file://*) cp "${SRC#file://}/$1" "$TMP/$1" ;;
     *) cp "$SRC/$1" "$TMP/$1" ;;

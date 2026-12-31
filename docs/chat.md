@@ -164,16 +164,15 @@ identity** whose signed device list names only the new device. What the app does
   Retry (its ciphertext kept, so Retry posts the very same bytes); there is no queue behind it. Unlocking works offline.
 
 ## Building against the core
-The core's repository is private and its releases are not hosted yet, so the `.aar` is **not** in this repository:
-`tools/fetch-chat-core.sh` puts `hearth-chat-core-<v>.aar` and its `.pom` into `third_party/maven/` (git-ignored) from
-`HEARTH_CHAT_CORE_URL` (a directory, a `file://` URL, or an `https://` base URL) -- by default
-`~/hearth-core-art/<version>`, the core's `tools/build-android.sh` output copied to the build machine -- and refuses
-any bytes whose sha256 differs from `third_party/hearth-chat-core.pin`. The Gradle build of `:feature:chat` checks the
-same hashes again (`verifyChatCore`, before `preBuild`), and JNA's `.aar` (the core's one dependency, from Maven
-Central) against its pinned sha256 too. Bumping the core = a new version and new hashes in the pin file, in one
-commit. When the hosting is decided (the plan's static Maven at `https://projects.silverliningsllc.com/maven/`, or
-GitHub release assets), CI sets `HEARTH_CHAT_CORE_URL` (the workflow's repository variable) and the fetch step works
-there too; until then CI fails at that step.
+The core is public (https://github.com/permittivity2/hearth-chat-core, Apache-2.0 OR MIT); its `.aar` is not committed
+here: `tools/fetch-chat-core.sh` puts `hearth-chat-core-<v>.aar` and its `.pom` into `third_party/maven/` (git-ignored),
+downloaded by default over https from the core's GitHub release (`url=` in `third_party/hearth-chat-core.pin`,
+`https://github.com/permittivity2/hearth-chat-core/releases/download/hearth-chat-v0.1.2`), or from the argument /
+`HEARTH_CHAT_CORE_URL` (a directory, a `file://` URL, or another `https://` base URL), and refuses any bytes whose
+sha256 differs from the pin. The Gradle build of `:feature:chat` checks the same hashes again (`verifyChatCore`, before
+`preBuild`), and JNA's `.aar` (the core's one dependency, from Maven Central) against its pinned sha256 too. Bumping
+the core = a new version, new hashes and the new release's `url=` in the pin file, in one commit. CI runs the same
+fetch.
 
 ## Tests
 - JVM (`./gradlew :feature:chat:testDebugUnitTest`): the passcode rules and the animal grid's order and shuffle
