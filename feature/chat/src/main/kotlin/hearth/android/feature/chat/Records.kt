@@ -20,6 +20,8 @@ internal data class Me(
     val published: Boolean = false,
     /** the chat-identity-set body made once, kept until it is published (a retry sends the same identity) */
     val identity: String? = null,
+    /** 0.1.1: the account's stale devices (left over from before this identity) removed on the relay; retried at each start until done */
+    val stale_pruned: Boolean = false,
 )
 
 @Serializable
@@ -80,6 +82,8 @@ data class ConversationRow(
     val previewMine: Boolean,
     val group: Boolean,
     val changed: Boolean,
+    /** members their account's current signed list does not name (old devices): "Remove old devices" */
+    val stale: Int = 0,
 ) { override fun toString() = "ConversationRow(${gid.take(6)})" }
 
 data class Quote(val from: String, val text: String)

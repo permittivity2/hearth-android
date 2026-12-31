@@ -3,7 +3,7 @@
 > Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it can change or break without notice.
 
 The Chat tab is Hearth Chat: end-to-end encrypted conversations (MLS, RFC 9420) with people of the same realm, one to
-one and in groups of up to 50. All the cryptography runs on the phone in **hearth-chat-core** (Rust, OpenMLS), the
+one and in groups of up to 50. All the cryptography runs on the phone in **hearth-chat-core** (0.1.1) (Rust, OpenMLS), the
 same library the web client and `hearth-cli chat` use, here as an Android library (`.aar`, UniFFI Kotlin bindings,
 package `com.silverliningsllc.hearth.chat.core`). The realm only stores and forwards ciphertext it has no key for
 (hearth: `docs/chat.md`). The app talks to the realm's API only (`api.<bd>/api/v1/chat/...`) plus the live connection
@@ -62,6 +62,25 @@ at `wss://chat.<bd>/api/live`, with the account's OAuth token.
 - **Forget chat on this phone** (and detaching the account) removes this device from the account on the realm first,
   then erases the store file and deletes the Keystore key.
 
+## Stale devices (hearth-chat-core 0.1.1)
+Setting chat up again on a phone (after "Forget chat on this phone", a reinstall, or a cleared app) makes a **new chat
+identity** whose signed device list names only the new device. What the app does about the devices left over:
+- **Its own**: right after the new identity is published (`chat-identity-set`), the engine asks `chat-devices`, hands
+  the answer to the core **as it comes** (`{"devices":[...]}`, `ChatClient.staleOwnDevices`) and removes each id the
+  core answers (`DELETE /chat/devices/{id}`). If any step fails, it is tried again at the next start (the record
+  `state/me` keeps `stale_pruned` until it worked). The setup's warning says it: "Your other chat devices are removed
+  from your account".
+- **Other people's**: a person whose safety number changed and was not accepted here is neither started with nor
+  added ("The safety number with <address> changed (they may have set chat up again): accept the new safety number
+  first", with a button to their Safety number page). A new chat or an add leaves out claimed devices their account's
+  list does not name (`CreatedConversation.skippedDevices`, `skipped_devices` in the add's commit body) and says
+  "<address> has an old device that was left out." A refusal of the core because someone "has no current chat device"
+  reads "<address> has not set chat up again on any current device."
+- **In a conversation**: the member list is `Conversation.members` (current devices only; a title falls back to every
+  MLS member's address so it never reads "Only you" while a new safety number waits). When `staleDevices` is not empty
+  the thread says "Old devices are still in this conversation" and About offers **Remove old devices**
+  (`removeStale(groupId)`, posted like any commit, 409 retried).
+
 ## Delivery
 - **The live connection** (`LiveConnection`): the WebSocket at `wss://chat.<bd>/api/live?since=<cursor>&device=<id>`
   with the bearer token and `X-Hearth-Device`, resumed from the cursor; acks go as frames on the socket. The web
@@ -93,7 +112,7 @@ at `wss://chat.<bd>/api/live`, with the account's OAuth token.
 The core's repository is private and its releases are not hosted yet, so the `.aar` is **not** in this repository:
 `tools/fetch-chat-core.sh` puts `hearth-chat-core-<v>.aar` and its `.pom` into `third_party/maven/` (git-ignored) from
 `HEARTH_CHAT_CORE_URL` (a directory, a `file://` URL, or an `https://` base URL) -- by default
-`~/hearth-core-art/dist-android`, the core's `tools/build-android.sh` output copied to the build machine -- and refuses
+`~/hearth-core-art/<version>`, the core's `tools/build-android.sh` output copied to the build machine -- and refuses
 any bytes whose sha256 differs from `third_party/hearth-chat-core.pin`. The Gradle build of `:feature:chat` checks the
 same hashes again (`verifyChatCore`, before `preBuild`), and JNA's `.aar` (the core's one dependency, from Maven
 Central) against its pinned sha256 too. Bumping the core = a new version and new hashes in the pin file, in one

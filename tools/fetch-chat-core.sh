@@ -4,7 +4,7 @@
 # third_party/hearth-chat-core.pin. Any other bytes are refused and nothing is left behind.
 #
 # The source (HEARTH_CHAT_CORE_URL, or the first argument):
-#   - a directory or file:// URL holding hearth-chat-core-<v>.aar and .pom (the default: ~/hearth-core-art/dist-android,
+#   - a directory or file:// URL holding hearth-chat-core-<v>.aar and .pom (the default: ~/hearth-core-art/<version>,
 #     the core's tools/build-android.sh output copied to the build machine), or
 #   - an https:// base URL serving the same two files.
 # The hosting of the core's releases is not decided yet (the core's repository is private). When it is, the default
@@ -17,7 +17,7 @@ PIN="$ROOT/third_party/hearth-chat-core.pin"
 pin() { sed -n "s/^$1=//p" "$PIN" | head -1; }
 V=$(pin version); AAR_SHA=$(pin aar.sha256); POM_SHA=$(pin pom.sha256)
 [ -n "$V" ] && [ -n "$AAR_SHA" ] && [ -n "$POM_SHA" ] || { echo "fetch-chat-core: $PIN lacks version/aar.sha256/pom.sha256" >&2; exit 2; }
-SRC=${1:-${HEARTH_CHAT_CORE_URL:-$HOME/hearth-core-art/dist-android}}
+SRC=${1:-${HEARTH_CHAT_CORE_URL:-$HOME/hearth-core-art/$V}}
 DEST="$ROOT/third_party/maven/com/silverliningsllc/hearth/hearth-chat-core/$V"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
@@ -35,6 +35,12 @@ check() { # check FILE SHA
 }
 get "hearth-chat-core-$V.aar"; check "$TMP/hearth-chat-core-$V.aar" "$AAR_SHA"
 get "hearth-chat-core-$V.pom"; check "$TMP/hearth-chat-core-$V.pom" "$POM_SHA"
+# the native libraries inside, each against its pin (where the pin names them)
+mkdir "$TMP/x" && (cd "$TMP/x" && unzip -q "../hearth-chat-core-$V.aar" 'jni/*')
+for abi in arm64-v8a armeabi-v7a x86_64; do
+  want=$(pin "so.$abi.sha256"); [ -n "$want" ] || continue
+  check "$TMP/x/jni/$abi/libhearth_chat_ffi.so" "$want"
+done
 mkdir -p "$DEST"
 install -m 0644 "$TMP/hearth-chat-core-$V.aar" "$TMP/hearth-chat-core-$V.pom" "$DEST/"
 echo "fetch-chat-core: hearth-chat-core $V in place ($DEST), sha256 checked"

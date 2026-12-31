@@ -200,7 +200,8 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   week, always after a restart, waits longer after each wrong guess, can erase after N (off by default), "Lock now".
   Conversations and Requests (accept / decline / block), a thread with replies and reactions, groups up to 50 (name,
   add, remove, leave), safety numbers (60 digits and a QR) with a verified mark, new chats by exact address with the
-  address book's suggestions, the realm's chat settings, devices, "Forget chat on this phone". Live by WebSocket at
+  address book's suggestions, the realm's chat settings, devices, "Forget chat on this phone"; setting chat up again
+  removes the account's old devices, and conversations offer "Remove old devices" (core 0.1.1). Live by WebSocket at
   `wss://chat.<bd>/api/live` with the web client's watchdog and backoff, the long poll as fallback; while closed, an
   optional 15-minute check raises one "New message" notification with nothing in it, and never opens the store
   (`docs/chat.md`). `FLAG_SECURE` on every chat screen, no keyboard learning, no autofill, no text in a log or a
@@ -230,7 +231,7 @@ Studio brings its own). The AVD `hearth-m0` (Android 17, API 37, x86_64) is ther
 
 **Chat's core** is not in this repository (its releases are not hosted yet): run `tools/fetch-chat-core.sh` once
 (`HEARTH_CHAT_CORE_URL` = a directory or URL holding `hearth-chat-core-<v>.aar` and `.pom`; default
-`~/hearth-core-art/dist-android`). It checks both files against `third_party/hearth-chat-core.pin`, and Gradle checks
+`~/hearth-core-art/<version>`). It checks both files against `third_party/hearth-chat-core.pin`, and Gradle checks
 them again. Chat's device tests run the real core against the core's relay stub:
 `RELAY_JS=<hearth-chat-core>/tests/relay-stub/relay.mjs tools/chat-device-tests.sh` (`docs/chat.md`).
 

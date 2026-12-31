@@ -27,14 +27,26 @@ object RelayRig {
 class TestBoot(@Volatile var id: String = "boot-1") : BootIdProvider { override fun bootId() = id }
 
 /** One device of the test: the real core and store, the real Keystore key, the relay stub. */
-class Dev(val address: String, base: String, val run: String) {
+/** A transport whose DELETE can be refused (a removal that fails: tried again at the next start). */
+class GateTransport(private val inner: ChatTransport) : ChatTransport {
+    @Volatile var refuseDelete = false
+    override var device: String?
+        get() = inner.device
+        set(v) { inner.device = v }
+    override suspend fun call(method: String, path: String, body: String?, longPoll: Boolean): String {
+        if (refuseDelete && method == "DELETE") throw hearth.android.core.api.ApiError(0, "no connection")
+        return inner.call(method, path, body, longPoll)
+    }
+}
+
+class Dev(val address: String, base: String, val run: String, suffix: String = "") {
     val boot = TestBoot()
-    val alias = "hearth-chat-test-$run-" + address.substringBefore('@')
+    val alias = "hearth-chat-test-$run-" + address.substringBefore('@') + suffix
     val secret = KeystoreSecret(alias)
-    val file = File(RelayRig.dir(), "$run-${address.substringBefore('@')}.store")
+    val file = File(RelayRig.dir(), "$run-${address.substringBefore('@')}$suffix.store")
     val marks = MemMarksA()
     var store: ChatStore = ChatStore.open(file.path, secret, boot)
-    val transport = HttpChatTransport(RelayRig.http(address), base)
+    val transport = GateTransport(HttpChatTransport(RelayRig.http(address), base))
     var engine = ChatEngine(store, transport, address, "test phone", "example.com", marks)
 
     /** The app ended and the phone restarted: a new store object over the same file, a new boot id. */

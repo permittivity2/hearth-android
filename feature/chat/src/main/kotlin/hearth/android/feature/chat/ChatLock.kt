@@ -339,7 +339,7 @@ fun SetupScreen(session: ChatSession, existing: Boolean) {
         Text("Chat is end-to-end encrypted: only the people in a conversation can read it. Nobody who runs ${session.realm}, its administrators included, can.")
         Text("This phone keeps your messages encrypted with a passcode you choose now, mixed with a key this phone's secure hardware holds and will not give out. Each phone and browser you use is a device of its own.")
         if (existing) WarningCard {
-            Text("Your account already has chat on another browser or app. Linking a new device to it comes in a later version: setting up here makes a new chat identity, and the people you chat with will see your safety number change. Your other device keeps working.")
+            Text("Your account already has chat on another browser or app. Linking a new device to it comes in a later version: setting up here makes a new chat identity, and the people you chat with will see your safety number change. Your other chat devices are removed from your account: they stop getting messages, and what they hold cannot be read here.")
             CheckRow(ackExisting, { ackExisting = it }, "I understand: start a new chat identity here", "ack-existing")
         }
         Text("Your passcode", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })

@@ -139,6 +139,18 @@ class ChatEngine(
         }
         cursor = getJ<String>("state", "cursor") ?: ""
         marks?.setCursor(realm, cursor)
+        pruneOwnStale()
+    }
+
+    /**
+     * The account's devices that the new identity's signed list does not name (left over from before chat was set up
+     * again here) are removed from the relay; until that worked once, it is tried again at every start.
+     */
+    private suspend fun pruneOwnStale() {
+        val me = getJ<Me>("state", "me") ?: return
+        if (!me.published || me.stale_pruned) return
+        val ok = runCatching { StaleDevices.prune(api) { answer -> cl().staleOwnDevices(answer) } }.isSuccess
+        if (ok) { putJ("state", "me", me.copy(stale_pruned = true)); persist() }
     }
 
     // ---- the lock ----------------------------------------------------------------------------------------------------
@@ -169,6 +181,7 @@ class ChatEngine(
         if (me != null) { api.device = me.device_id; marks?.setDevice(realm, me.device_id) }
         if (me == null || !me.published || client == null) register()
         cursor = getJ<String>("state", "cursor") ?: ""
+        pruneOwnStale()
         refillKeyPackages()
     }
 
@@ -411,13 +424,16 @@ class ChatEngine(
         return c.conversations().map { g ->
             val m = meta(g.groupId)
             val people = g.members.map { it.address }.distinct()
-            val others = people.filter { it != address }
+            // the member view holds current devices only: someone whose new safety number is not accepted yet is in
+            // allMembers alone -- named in the title and flagged, never "Only you"
+            val others = people.filter { it != address }.ifEmpty { g.allMembers.map { it.address }.distinct().filter { it != address } }
             val name = g.name.ifEmpty { m.name }
             ConversationRow(
-                gid = g.groupId, title = title(name, people), named = name.isNotEmpty(), request = g.request, active = g.active,
+                gid = g.groupId, title = title(name, (people + others).distinct()), named = name.isNotEmpty(), request = g.request, active = g.active,
                 people = people, others = others, unread = m.unread, lastTs = if (m.last_ts > 0) m.last_ts else m.created_ts,
                 preview = m.preview, previewMine = m.preview_from == address, group = others.size > 1 || name.isNotEmpty(),
                 changed = others.any { getJ<IdentRec>("ident", it)?.changed == true },
+                stale = g.staleDevices.size,
             )
         }.sortedByDescending { it.lastTs }
     }
@@ -582,9 +598,10 @@ class ChatEngine(
         val no = addresses.filter { !lookupInner(it) }
         if (no.isNotEmpty()) throw ChatProblem(unreachable(no))
         for (a in addresses + address) fetchTrust(a)
+        requireAccepted(addresses)
         val (c, missing) = claim(addresses + address)
         if (missing.isNotEmpty()) throw ChatProblem(unreachable(missing))
-        val created = cl().createConversation(c)
+        val created = coreRefusal { cl().createConversation(c) }
         val gid = created.groupId
         persist()
         try {
@@ -596,6 +613,7 @@ class ChatEngine(
         }
         putJ("conv", gid, meta(gid).copy(people = people(gid), active = true, request = false))
         addSystem(gid, if (addresses.size > 1) "You started a group with ${addresses.joinToString(", ")}." else "You started a conversation with ${addresses[0]}.")
+        for (a in StaleDevices.skippedAddresses(c, created.skippedDevices)) addSystem(gid, StaleDevices.leftOutLine(a))
         persist()
         if (name.isNotBlank()) renameInner(gid, name)
         emit(ChatSignal.Changed)
@@ -610,13 +628,16 @@ class ChatEngine(
         val no = addresses.filter { !lookupInner(it) }
         if (no.isNotEmpty()) throw ChatProblem(unreachable(no))
         for (a in addresses) fetchTrust(a)
+        requireAccepted(addresses)
         syncInner()
         val (c, missing) = claim(addresses)
         if (missing.isNotEmpty()) throw ChatProblem(unreachable(missing))
-        postCommit(gid) { cl().add(gid, c) }
+        var skipped = emptyList<String>()
+        postCommit(gid) { coreRefusal { cl().add(gid, c) }.also { skipped = StaleDevices.skippedInBody(it) } }
         val before = meta(gid).people
         putJ("conv", gid, meta(gid).copy(people = people(gid)))
         for (a in addresses) if (a !in before) addSystem(gid, "You added $a.")
+        for (a in StaleDevices.skippedAddresses(c, skipped)) addSystem(gid, StaleDevices.leftOutLine(a))
         persist()
         emit(ChatSignal.Changed)
     }
@@ -660,6 +681,29 @@ class ChatEngine(
     }
 
     suspend fun removeConversation(gid: String) = run { forgetConversation(gid); persist(); emit(ChatSignal.Changed) }
+
+    /** Nobody is started with or added while their new safety number waits to be accepted on this phone. */
+    private fun requireAccepted(addresses: List<String>) {
+        for (a in addresses) if (getJ<IdentRec>("ident", a)?.changed == true) throw IdentityNotAccepted(a, StaleDevices.notAccepted(a))
+    }
+
+    /** "Remove old devices": commit the removal of the members their account's current list does not name. */
+    suspend fun removeStale(gid: String) = run {
+        syncInner()
+        if (cl().conversations().firstOrNull { it.groupId == gid }?.staleDevices.isNullOrEmpty()) return@run
+        postCommit(gid) { cl().removeStale(gid) ?: throw ChatProblem("No old devices are left in this conversation.") }
+        addSystem(gid, "You removed old devices from the conversation.")
+        persist()
+        emit(ChatSignal.Changed)
+    }
+
+    /** The core's refusal of a create/add, in the person's words when it is about stale devices or a new safety number. */
+    private inline fun <T> coreRefusal(block: () -> T): T = try { block() } catch (e: ChatException.Core) {
+        val words = StaleDevices.words(e.reason) { a -> getJ<IdentRec>("ident", a)?.changed == true }
+        if (words == null) throw e
+        val changed = Regex("with (\\S+@\\S+?) changed").find(words)?.groupValues?.get(1)
+        throw if (changed != null) IdentityNotAccepted(changed, words) else ChatProblem(words)
+    }
 
     // ---- verifying people -----------------------------------------------------------------------------------------------
     suspend fun safety(address0: String): SafetyInfo = run {
@@ -758,7 +802,10 @@ class ChatEngine(
 }
 
 /** A plain sentence for the person (an address that is not one, nothing to send ...). */
-class ChatProblem(message: String) : Exception(message)
+open class ChatProblem(message: String) : Exception(message)
+
+/** [address]'s safety number changed and was not accepted on this phone: the screen offers its Safety number page. */
+class IdentityNotAccepted(val address: String, message: String) : ChatProblem(message)
 
 /** The core's reason, without the generated `reason=` prefix. */
 fun ChatException.reasonText(): String = when (this) {

@@ -273,8 +273,8 @@ private fun ReadyScreens(session: ChatSession, route: Route, live: String, go: (
         is Route.Thread -> ThreadScreen(e, route.gid, version, live, go, back)
         is Route.About -> AboutScreen(e, route.gid, version, go, home)
         is Route.Verify -> VerifyScreen(e, route.address, version)
-        Route.New -> NewChatScreen(e, group = false, suggest = suggest, opened = { gid -> home(); go(Route.Thread(gid)) })
-        Route.NewGroup -> NewChatScreen(e, group = true, suggest = suggest, opened = { gid -> home(); go(Route.Thread(gid)) })
+        Route.New -> NewChatScreen(e, group = false, suggest = suggest, opened = { gid -> home(); go(Route.Thread(gid)) }, review = { a -> go(Route.Verify(null, a)) })
+        Route.NewGroup -> NewChatScreen(e, group = true, suggest = suggest, opened = { gid -> home(); go(Route.Thread(gid)) }, review = { a -> go(Route.Verify(null, a)) })
         Route.Settings -> SettingsScreen(session, e, notify, go)
         Route.Alpha -> {}
     }
@@ -402,6 +402,7 @@ private fun ThreadScreen(e: ChatEngine, gid: String, version: Long, live: String
             }
             IconButton(onClick = { go(Route.About(gid)) }, modifier = Modifier.testTag("thread-about")) { Icon(Icons.Default.Info, "About this conversation") }
         }
+        if (c.active && c.stale > 0) WarnRow("Old devices are still in this conversation (someone set chat up again).", "Remove") { go(Route.About(gid)) }
         for ((a, id) in th.idents) if (id.changed) WarnRow("$a's safety number changed. They may have set up chat again, or someone may be in between.", "Review") { go(Route.Verify(gid, a)) }
         if (live != "live" && live != "polling") InfoCard("Not connected. Sending needs a connection: a message that could not go stays here as “not sent” with Retry.", Modifier.padding(horizontal = 8.dp).testTag("offline-note"))
         if (c.request) Card(Modifier.fillMaxWidth().padding(8.dp).testTag("request-banner")) {
@@ -591,6 +592,12 @@ private fun AboutScreen(e: ChatEngine, gid: String, version: Long, go: (Route) -
                 TextButton(enabled = !busy, onClick = { act { e.rename(gid, name) } }, modifier = Modifier.testTag("conv-name-save")) { Text("Save the name") }
             }
         }
+        if (c.active && c.stale > 0) Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), modifier = Modifier.fillMaxWidth().testTag("stale-card")) {
+            Column(Modifier.padding(12.dp)) {
+                Text("${c.stale} old device${if (c.stale == 1) " is" else "s are"} still in this conversation: left over from before someone set chat up again. They cannot read anything new once removed.")
+                TextButton(enabled = !busy, onClick = { act { e.removeStale(gid) } }, modifier = Modifier.testTag("remove-stale")) { Text("Remove old devices") }
+            }
+        }
         Text("People (${c.people.size} of at most ${ChatEngine.MAX_PEOPLE})", style = MaterialTheme.typography.titleSmall)
         c.people.forEach { a ->
             val me = a == e.address
@@ -673,13 +680,14 @@ private fun VerifyScreen(e: ChatEngine, address: String, version: Long) {
 }
 
 @Composable
-private fun NewChatScreen(e: ChatEngine, group: Boolean, suggest: (suspend (String) -> List<AddressSuggestion>)?, opened: (String) -> Unit) {
+private fun NewChatScreen(e: ChatEngine, group: Boolean, suggest: (suspend (String) -> List<AddressSuggestion>)?, opened: (String) -> Unit, review: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var addr by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var options by remember { mutableStateOf<List<AddressSuggestion>>(emptyList()) }
+    var toReview by remember { mutableStateOf<String?>(null) }
     val realm = e.address.substringAfter('@')
     // the entry being typed: the text after the last separator
     val typing = addr.split(Regex("[\\s,;]+")).lastOrNull()?.trim() ?: ""
@@ -711,11 +719,12 @@ private fun NewChatScreen(e: ChatEngine, group: Boolean, suggest: (suspend (Stri
             if (group && list.size > ChatEngine.MAX_PEOPLE - 1) { error = "A group holds ${ChatEngine.MAX_PEOPLE} people, you included."; return@Button }
             busy = true; error = null
             scope.launch {
-                runCatching { e.newConversation(list, if (group) name else "") }.onSuccess { opened(it) }.onFailure { error = it.chatWords() }
+                runCatching { e.newConversation(list, if (group) name else "") }.onSuccess { opened(it) }.onFailure { error = it.chatWords(); toReview = (it as? IdentityNotAccepted)?.address }
                 busy = false
             }
         }) { if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text(if (group) "Create the group" else "Start chatting") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("new-error").semantics { liveRegion = LiveRegionMode.Assertive }) }
+        toReview?.let { a -> OutlinedButton(onClick = { review(a) }, modifier = Modifier.testTag("review-safety")) { Text("Review $a's safety number") } }
     }
 }
 

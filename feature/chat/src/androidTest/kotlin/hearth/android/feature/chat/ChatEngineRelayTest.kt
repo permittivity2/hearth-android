@@ -201,6 +201,65 @@ class ChatEngineRelayTest {
         assertEquals(null, cat.marks.device("example.com"))
     }
 
+    /**
+     * hearth-chat-core 0.1.1's stale devices: ann sets chat up again on a new device (a new identity) while her old one
+     * is still on the relay. The removal fails once (kept for the next start), bob is told to accept the new safety
+     * number first, then a new chat leaves the old device out and says so, bob's old conversation offers "Remove old
+     * devices", and ann's next start removes her old device on the relay.
+     */
+    @Test fun staleDevicesAfterSettingChatUpAgain() = runBlocking {
+        val base = RelayRig.need()
+        val ann1 = dev("ann4", base)
+        val bob = dev("bob4", base)
+        val pin = Passcode.Pin("402917")
+        ann1.engine.create(pin, UnlockWindow.EVERY_OPEN, 0u)
+        bob.engine.create(Passcode.Pin("731406"), UnlockWindow.EVERY_OPEN, 0u)
+        val old = bob.engine.newConversation(listOf(ann1.address))
+        ann1.engine.sync(); ann1.engine.answerRequest(old, "accept")
+        bob.engine.send(old, "before the re-setup")
+        ann1.engine.sync()
+        assertTrue(ann1.engine.thread(old)!!.messages.any { it.text == "before the re-setup" })
+        val oldDevice = ann1.marks.device("example.com")!!
+
+        // the same account on a new device, the old one left on the relay (as after a reinstall): the removal is refused once
+        val ann2 = Dev(ann1.address, base, run, suffix = "-again").also { devs.add(it) }
+        ann2.transport.refuseDelete = true
+        ann2.engine.create(pin, UnlockWindow.EVERY_OPEN, 0u)
+        assertTrue("the old device is still on the relay", ann2.transport.call("GET", "/devices").contains("\"device_id\":\"$oldDevice\",\"label\":\"test phone\",\"kind\":\"android\",\"revoked_at\":null"))
+
+        // bob: the safety number changed and is not accepted yet -> plain words
+        val e1 = runCatching { bob.engine.newConversation(listOf(ann1.address)) }.exceptionOrNull()
+        assertTrue("accept first: $e1", e1 is IdentityNotAccepted && e1.message!!.contains("accept the new safety number first"))
+        bob.engine.acceptIdentityChange(ann1.address)
+
+        // a new chat leaves the old device out and says so
+        val fresh = bob.engine.newConversation(listOf(ann1.address))
+        assertTrue(bob.engine.thread(fresh)!!.messages.any { it.text == "${ann1.address} has an old device that was left out." })
+        assertEquals(listOf(ann1.address, bob.address).sorted(), bob.engine.thread(fresh)!!.conv.people.sorted())
+
+        // the old conversation holds a stale member: Remove old devices
+        bob.engine.sync()
+        assertTrue("stale in the old conversation", bob.engine.conversations().single { it.gid == old }.stale > 0)
+        bob.engine.removeStale(old)
+        assertEquals(0, bob.engine.conversations().single { it.gid == old }.stale)
+
+        // ann's next start removes her old device on the relay
+        ann2.transport.refuseDelete = false
+        ann2.engine.lockSoft()
+        ann2.engine.unlock(pin)
+        val devices = ann2.transport.call("GET", "/devices")
+        assertTrue("the old device is revoked now", !devices.contains("\"device_id\":\"$oldDevice\",\"label\":\"test phone\",\"kind\":\"android\",\"revoked_at\":null"))
+
+        // and messages flow on the new device
+        ann2.engine.sync(); ann2.engine.answerRequest(fresh, "accept")
+        bob.engine.send(fresh, "to the new device")
+        ann2.engine.sync()
+        assertTrue(ann2.engine.thread(fresh)!!.messages.any { it.text == "to the new device" })
+        ann2.engine.send(fresh, "from the new device")
+        bob.engine.sync()
+        assertTrue(bob.engine.thread(fresh)!!.messages.any { it.text == "from the new device" })
+    }
+
     @Test fun anUnknownAddressIsSaidPlainly() = runBlocking {
         val base = RelayRig.need()
         val ann = dev("ann2", base)
