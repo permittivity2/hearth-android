@@ -25,6 +25,9 @@ android {
         versionCode = 18
         versionName = "0.17.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // the ABIs hearth-chat-core is built for (0.17.0): JNA alone would bring x86/mips/armeabi too, where chat
+        // could not load its library
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
 
         // The OAuth redirect: <applicationId>:/oauth2redirect (RFC 8252 private-use scheme), caught by AppAuth's receiver.
         manifestPlaceholders["appAuthRedirectScheme"] = hearthApplicationId

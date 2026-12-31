@@ -113,9 +113,9 @@ class ChatSession(
         try {
             val info = e.info()
             if (!info.exists) {
-                _phase.value = ChatPhase.Setup(existing = false)
+                // asked before the screen shows, so the warning about another device is there from the start
                 val existing = runCatching { e.existingIdentity() }.getOrDefault(false)
-                if (_phase.value is ChatPhase.Setup) _phase.value = ChatPhase.Setup(existing)
+                _phase.value = ChatPhase.Setup(existing)
                 return
             }
             if (!info.unlocked) {
