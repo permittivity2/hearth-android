@@ -201,7 +201,10 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   Conversations and Requests (accept / decline / block), a thread with replies and reactions, groups up to 50 (name,
   add, remove, leave), safety numbers (60 digits and a QR) with a verified mark, new chats by exact address with the
   address book's suggestions, the realm's chat settings, devices, "Forget chat on this phone"; setting chat up again
-  removes the account's old devices, and conversations offer "Remove old devices" (core 0.1.1). Live by WebSocket at
+  removes the account's old devices, and conversations offer "Remove old devices" (core 0.1.1). 0.17.1 (core 0.1.2,
+  hearthd 0.144.0): the daily/weekly unlock survives the app's process (Keystore-sealed, per boot), a rollback floor,
+  "Replace it / Keep mine" for an offered copy of a conversation, the second-factor code when chat is set up again,
+  plain words for the relay's waits and limits. Live by WebSocket at
   `wss://chat.<bd>/api/live` with the web client's watchdog and backoff, the long poll as fallback; while closed, an
   optional 15-minute check raises one "New message" notification with nothing in it, and never opens the store
   (`docs/chat.md`). `FLAG_SECURE` on every chat screen, no keyboard learning, no autofill, no text in a log or a

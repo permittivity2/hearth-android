@@ -3,7 +3,7 @@
 > Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it can change or break without notice.
 
 The Chat tab is Hearth Chat: end-to-end encrypted conversations (MLS, RFC 9420) with people of the same realm, one to
-one and in groups of up to 50. All the cryptography runs on the phone in **hearth-chat-core** (0.1.1) (Rust, OpenMLS), the
+one and in groups of up to 50. All the cryptography runs on the phone in **hearth-chat-core** (0.1.2) (Rust, OpenMLS), the
 same library the web client and `hearth-cli chat` use, here as an Android library (`.aar`, UniFFI Kotlin bindings,
 package `com.silverliningsllc.hearth.chat.core`). The realm only stores and forwards ciphertext it has no key for
 (hearth: `docs/chat.md`). The app talks to the realm's API only (`api.<bd>/api/v1/chat/...`) plus the live connection
@@ -61,6 +61,39 @@ at `wss://chat.<bd>/api/live`, with the account's OAuth token.
   The generated Kotlin classes of the core print their fields in `toString()`: the app never logs an event or a record.
 - **Forget chat on this phone** (and detaching the account) removes this device from the account on the realm first,
   then erases the store file and deletes the Keystore key.
+
+## hearth-chat-core 0.1.2 and hearthd 0.144.0 (0.17.1)
+- **The daily/weekly window outlives the app's process** (`SessionKeys`, `AndroidSessionKeys`): the store's session
+  secret is kept in `noBackupFilesDir/chat/<realm>/<hash>.session`, sealed (AES-256-GCM) by its own Android Keystore key
+  (`<alias>-session`, hardware-backed, no user authentication, `setUnlockedDeviceRequired(true)`), with the boot id
+  bound into the encryption and a deadline on the boot clock (`elapsedRealtime`, which a changed wall clock does not
+  move). `get` answers nothing -- and deletes the entry -- after a restart or past the deadline: the passcode is asked
+  (Gardner's restart rule holds). Without it (0.1.2's safe default) a window would end with the app's process.
+- **Rollback floor** (`RollbackFloor`, `AndroidRollbackFloor`): the highest store generation seen, sealed by another
+  Keystore key (`<alias>-floor`) in `<hash>.floor`; an older store file (a restored copy) is refused as "changed outside
+  the app". It goes with the store (forget, erase, a new store).
+- **Counter key**: not needed: this app's device key answers without a prompt (no biometric key), so the core checks the
+  counters' MAC itself (`setCounterKey` is for apps whose every `mix` needs the person).
+- **A replaced Welcome** (`Joined.replaced`): `needsConfirmation == false` (this phone had been removed and is back):
+  "You were added back to this conversation". `needsConfirmation == true` (this phone never saw a removal: it looks
+  exactly like another member's fork): nothing changes; the thread shows "<inviter> added you to a conversation that
+  replaces the one you have with <members>. The new one is with <members>. Nothing changed yet." with **Replace it**
+  (`confirmReplace`) and **Keep mine** (`declineReplace`); the list says "Another copy of this conversation waits for
+  your choice". The choice waits across restarts (`pendingReplacements`, saved with the client).
+- **Remove old devices** fetches every stale member's signed list again first (the core refuses otherwise), from the
+  button only.
+- **"Changed outside the app"** (a `Storage` error: a rolled-back copy, or an edit of the counters): a plain screen
+  says what it means and that the next attempt waits longer (up to 3 hours); "Back to the lock" or erase.
+- **Store format v2**: a 0.1.1 store is upgraded at its first unlock; the cached unlock goes, so the passcode is asked
+  once after the update.
+- **A new identity over an existing one** (hearthd 0.144.0): with a second factor the relay answers 403 `needs: code`;
+  the app shows a code box (authenticator, a mailed code, or a recovery code) and sends the same body again with `code`
+  ("That code was not right", "used already", "expired" in words). Without a second factor it is allowed once an hour:
+  "Chat was set up again on this account less than an hour ago ... Try again in N minutes." The store is kept meanwhile;
+  the next start or "Try again" finishes it.
+- **Waits and sizes**: every 429 of the relay (claims, sends, the identity, the undelivered-bytes quota) keeps the relay's
+  sentence and adds "Try again in N minutes" from `Retry-After`/`retry_after`; a 413 says "Too large for chat: a message
+  may be 256 KiB at most".
 
 ## After the independent review (2026-12-31, fable-4)
 - **The animal passcode is not shown while it is entered**: the line above the grid says only "3 of 7 to 10 chosen";
