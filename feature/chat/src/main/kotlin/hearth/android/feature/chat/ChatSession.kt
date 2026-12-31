@@ -33,6 +33,10 @@ sealed class ChatPhase {
     data class Failed(val message: String) : ChatPhase()
     /** The store is here but this phone's secure key for it is gone: nothing can open it; the person may set chat up again. */
     data object KeyGone : ChatPhase()
+    /** The relay asks a second-factor code before it takes this phone's new chat identity (hearthd 0.144.0). */
+    data class NeedsCode(val message: String) : ChatPhase()
+    /** The store was changed outside the app (0.1.2): what it means, and the wait the store set. */
+    data class Tampered(val reason: String) : ChatPhase()
     /** Chat cannot run on this phone at all (the sign-in tokens could not be kept encrypted). */
     data class Blocked(val message: String) : ChatPhase()
 }
@@ -90,7 +94,14 @@ class ChatSession(
         // a marker left from a store that is gone (an erase that stopped half way) must not block a new setup
         if (!storeFile.exists()) runCatching { ChatFiles.keyMarker(app, realm, address).takeIf { it.exists() && s.isGone() }?.delete() }
         val path = storeFile.path
-        val store = storeFactory?.invoke(path, s) ?: ChatStore.open(path, s, AndroidBootId(app))
+        val bootId = AndroidBootId(app)
+        val floor = ChatFiles.rollbackFloor(app, realm, address)
+        // a new store starts its generations again: a floor left from an erased one would refuse it
+        if (!storeFile.exists()) floor.forget()
+        val store = storeFactory?.invoke(path, s) ?: ChatStore.open(path, s, bootId)
+        // 0.1.2: the window's session secret outside the store (per boot, Keystore-sealed), and the rollback floor
+        runCatching { store.setSessionKeys(ChatFiles.sessionKeys(app, realm, address, bootId)) }
+        runCatching { store.setRollbackFloor(floor) }
         val transport = HttpChatTransport(http(), apiBase)
         val e = ChatEngine(store, transport, address, defaultLabel, realm, marks, emit = ::onSignal)
         secret = s
@@ -113,6 +124,7 @@ class ChatSession(
         liveConn?.stop(); liveConn = null
         engineRef?.close(); engineRef = null
         secret?.delete(); secret = null
+        runCatching { addressOf()?.let { ChatFiles.erase(app, realm, it) } }
         arriveInner()
     }
 
@@ -139,11 +151,14 @@ class ChatSession(
             if (!info.unlocked) {
                 val st = info.status
                 if (st != null && st.resumable && !info.manualLock) {
-                    try { e.resume(); ready(); return } catch (x: ChatException) { /* the passcode then */ }
+                    try { e.resume(); registeredOrStop(e) ?: return; ready(); return }
+                    catch (x: ChatException) { if (tampered(x)) return /* else the passcode */ }
+                    catch (x: Throwable) { registrationTrouble(e, x); return }
                 }
                 _phase.value = ChatPhase.Locked(e.info())
                 return
             }
+            registeredOrStop(e) ?: return
             ready()
         } catch (x: Throwable) {
             _phase.value = ChatPhase.Failed(x.chatWords())
@@ -189,9 +204,43 @@ class ChatSession(
     suspend fun create(passcode: Passcode, window: UnlockWindow, wipeAfter: UInt, label: String) {
         val e = gate.withLock { build() } ?: throw ChatProblem("This phone does not know the account's address yet.")
         e.label = label.trim().ifBlank { defaultLabel }.take(60)
-        e.create(passcode, window, wipeAfter)
+        try {
+            e.create(passcode, window, wipeAfter)
+        } catch (x: Throwable) {
+            // the store is made; only the relay's half is missing (a code, the once-an-hour rule, no connection)
+            if (e.info().exists) { registrationTrouble(e, x); return }
+            throw x
+        }
         gate.withLock { ready() }
     }
+
+    /** The second-factor code the relay asked for: the identity is sent again with it. */
+    suspend fun submitCode(code: String) {
+        val e = engineRef ?: throw ChatProblem("Chat is not open.")
+        try { e.finishRegistration(code) } catch (x: IdentityCodeNeeded) { _phase.value = ChatPhase.NeedsCode(x.message ?: ""); throw x }
+        catch (x: Throwable) { registrationTrouble(e, x); return }
+        gate.withLock { ready() }
+    }
+
+    /** Unlocked: is this device on the relay yet? null (and the phase set) when not and it could not be finished now. */
+    private suspend fun registeredOrStop(e: ChatEngine): Unit? {
+        if (e.isRegistered()) return Unit
+        return try { e.finishRegistration(); Unit } catch (x: Throwable) { registrationTrouble(e, x); null }
+    }
+
+    private fun registrationTrouble(e: ChatEngine, x: Throwable) {
+        _phase.value = if (x is IdentityCodeNeeded) ChatPhase.NeedsCode(x.message ?: "") else ChatPhase.Failed(
+            "Chat is set up on this phone, but the realm has not taken it yet: " + x.chatWords())
+    }
+
+    /** "Changed outside the app" (0.1.2): a plain screen, not a wrong passcode. */
+    private fun tampered(x: Throwable): Boolean {
+        if (x is ChatException.Storage && x.reason.contains("changed outside the app")) { _phase.value = ChatPhase.Tampered(x.reason); return true }
+        return false
+    }
+
+    /** Back to the lock from the "changed outside the app" screen (the store's own delay still applies). */
+    suspend fun backToLock() { val e = engineRef ?: return; _phase.value = ChatPhase.Locked(e.info()) }
 
     suspend fun unlock(passcode: Passcode) {
         val e = engineRef ?: throw ChatProblem("Chat is not open.")
@@ -200,7 +249,12 @@ class ChatSession(
         } catch (x: ChatException) {
             if (x is ChatException.Wiped) { rebuild(); throw x }
             if (x is ChatException.Platform && x.reason.contains(KeystoreSecret.KEY_GONE)) { _phase.value = ChatPhase.KeyGone; throw x }
+            if (tampered(x)) throw x
             _phase.value = ChatPhase.Locked(e.info())
+            throw x
+        } catch (x: Throwable) {
+            // unlocked, but the relay's half of the setup is missing (a code, the once-an-hour rule)
+            if (e.info().unlocked || !e.isRegistered()) { registrationTrouble(e, x); return }
             throw x
         }
         gate.withLock { ready() }
@@ -223,7 +277,7 @@ class ChatSession(
             engineRef = null
             (secret ?: addressOf()?.let { ChatFiles.secret(app, realm, it) })?.delete()
             secret = null
-            runCatching { addressOf()?.let { ChatFiles.store(app, realm, it).delete() } }
+            runCatching { addressOf()?.let { ChatFiles.erase(app, realm, it) } }
             flash.value = if (removed) "Chat on this phone was erased, and the phone was removed from your chat devices on $realm."
                 else "Chat on this phone was erased. $realm could not be reached to remove this phone from your chat devices: the app tries again each time it starts or the network comes back."
             arriveInner()

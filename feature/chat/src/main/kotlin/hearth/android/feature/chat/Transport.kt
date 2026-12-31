@@ -49,7 +49,7 @@ class HttpChatTransport(
         }
         res.use {
             val text = it.body.string()
-            if (!it.isSuccessful) throw ApiError.from(it.code, text)
+            if (!it.isSuccessful) throw RelayWords.refine(ApiError.from(it.code, text), it.header("Retry-After"))
             return text
         }
     }

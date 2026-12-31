@@ -209,6 +209,17 @@ fun ChatRoot(
                         if (confirm) EraseDialog(onConfirm = { confirm = false; scope.launch { session.forget(); home() } }, onDismiss = { confirm = false })
                     }
                     is ChatPhase.Blocked -> Notice("Chat is off on this phone", p.message)
+                    is ChatPhase.NeedsCode -> CodeScreen(session, p.message)
+                    is ChatPhase.Tampered -> {
+                        val scope = rememberCoroutineScope()
+                        var confirm by remember { mutableStateOf(false) }
+                        Notice("Chat's files on this phone were changed outside the app", TamperWords.text) {
+                            Text(p.reason, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("tamper-reason"))
+                            Button(onClick = { scope.launch { session.backToLock() } }, modifier = Modifier.testTag("tamper-back")) { Text("Back to the lock") }
+                            OutlinedButton(onClick = { confirm = true }) { Text("Erase chat on this phone and set it up again") }
+                        }
+                        if (confirm) EraseDialog(onConfirm = { confirm = false; scope.launch { session.forget(); home() } }, onDismiss = { confirm = false })
+                    }
                     ChatPhase.KeyGone -> {
                         val scope = rememberCoroutineScope()
                         var confirm by remember { mutableStateOf(false) }
@@ -319,7 +330,8 @@ private fun ConversationList(e: ChatEngine, version: Long, requests: Boolean, on
     var q by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<SearchHit>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(version) { runCatching { convs = e.conversations(); e.view(null) }.onFailure { error = it.chatWords() } }
+    var pending by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(version) { runCatching { convs = e.conversations(); pending = e.replacements().map { it.gid }.toSet(); e.view(null) }.onFailure { error = it.chatWords() } }
     LaunchedEffect(q, version) { hits = if (q.isBlank()) null else runCatching { e.search(q) }.getOrNull() }
     val all = convs ?: emptyList()
     val reqs = all.filter { it.request }
@@ -352,7 +364,7 @@ private fun ConversationList(e: ChatEngine, version: Long, requests: Boolean, on
                         c.request -> "Wants to chat with you"
                         else -> ""
                     }
-                    ConvItem(c.title, if (c.lastTs > 0) timeShort(c.lastTs) else "", preview, c.group, c.request, c.unread, c.changed, true, onClick = { open(c.gid) })
+                    ConvItem(c.title, if (c.lastTs > 0) timeShort(c.lastTs) else "", if (c.gid in pending) "Another copy of this conversation waits for your choice" else preview, c.group, c.request, c.unread, c.changed, true, onClick = { open(c.gid) })
                 }
             }
         }
@@ -410,6 +422,19 @@ private fun ThreadScreen(e: ChatEngine, gid: String, version: Long, live: String
                     color = if (verified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = { go(Route.About(gid)) }, modifier = Modifier.testTag("thread-about")) { Icon(Icons.Default.Info, "About this conversation") }
+        }
+        th.replacement?.let { r ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer), modifier = Modifier.fillMaxWidth().padding(8.dp).testTag("replace-banner")) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("${r.inviter ?: "Someone"} added you to a conversation that replaces the one you have with ${r.mine.filter { it != e.address }.ifEmpty { listOf("nobody else") }.joinToString(", ")}. " +
+                        "The new one is with ${r.offered.filter { it != e.address }.ifEmpty { listOf("nobody else") }.joinToString(", ")}. Nothing changed yet.")
+                    Text("If you did not expect this, keep yours: a member's app may have made a second copy.", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { scope.launch { runCatching { e.confirmReplace(gid) }.onFailure { error = it.chatWords() } } }, modifier = Modifier.testTag("replace-yes")) { Text("Replace it") }
+                        OutlinedButton(onClick = { scope.launch { runCatching { e.declineReplace(gid) }.onFailure { error = it.chatWords() } } }, modifier = Modifier.testTag("replace-no")) { Text("Keep mine") }
+                    }
+                }
+            }
         }
         if (c.active && c.stale > 0) WarnRow("Old devices are still in this conversation (someone set chat up again).", "Remove") { go(Route.About(gid)) }
         for ((a, id) in th.idents) if (id.changed) WarnRow("$a's safety number changed. They may have set up chat again, or someone may be in between.", "Review") { go(Route.Verify(gid, a)) }
@@ -867,5 +892,34 @@ private fun ChangePasscodeForm(e: ChatEngine, kind: PasscodeType, done: (Boolean
             TextButton(onClick = { done(false) }) { Text("Cancel") }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) }
+    }
+}
+
+/** What "changed outside the app" means (hearth-chat-core 0.1.2). */
+object TamperWords {
+    const val text = "Hearth checks chat's files every time it opens them. This time they did not match what the app last wrote: " +
+        "an older copy was put back (a restored backup), or someone edited them. Nothing was sent anywhere. As a precaution " +
+        "the next passcode attempt waits longer (up to 3 hours); after that the right passcode opens chat again if only the " +
+        "attempt counters were touched. If you did not restore or copy anything, treat this phone as handled by someone else."
+}
+
+/** The relay asks a second-factor code before it takes this phone's new chat identity (hearthd 0.144.0). */
+@Composable
+private fun CodeScreen(session: ChatSession, message: String) {
+    val scope = rememberCoroutineScope()
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp).testTag("code-screen"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Confirm with your second factor", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+        Text(message)
+        Text("Your account already has chat elsewhere. Setting it up again here replaces your chat identity, so the realm asks for proof that it is you. Nothing is sent until the code is right.", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(code, { code = it.take(40) }, label = { Text("Code") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth().testTag("code-input"))
+        Button(enabled = !busy && code.isNotBlank(), modifier = Modifier.fillMaxWidth().testTag("code-go"), onClick = {
+            busy = true; error = null
+            scope.launch { runCatching { session.submitCode(code) }.onFailure { error = it.chatWords(); code = "" }; busy = false }
+        }) { if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Confirm") }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("code-error").semantics { liveRegion = LiveRegionMode.Assertive }) }
     }
 }

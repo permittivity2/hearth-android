@@ -124,11 +124,19 @@ object ChatFiles {
     /** The marker that this account's device key was made on this phone ([KeystoreSecret]). */
     fun keyMarker(context: Context, realm: String, address: String): File = File(dir(context, realm), hash(address.lowercase()) + ".key-made")
     fun secret(context: Context, realm: String, address: String) = KeystoreSecret(keyAlias(realm, address), keyMarker(context, realm, address))
+    /** The daily/weekly window's session secret (0.1.2), per boot, sealed by its own Keystore key. */
+    fun sessionKeys(context: Context, realm: String, address: String, boot: BootIdProvider) =
+        AndroidSessionKeys(File(dir(context, realm), hash(address.lowercase()) + ".session"), KeystoreBox(keyAlias(realm, address) + "-session", unlockedDeviceRequired = true), boot)
+    /** The highest store generation seen (0.1.2): a rolled-back store file is refused. */
+    fun rollbackFloor(context: Context, realm: String, address: String) =
+        AndroidRollbackFloor(File(dir(context, realm), hash(address.lowercase()) + ".floor"), KeystoreBox(keyAlias(realm, address) + "-floor", unlockedDeviceRequired = false))
     fun keyAlias(realm: String, address: String): String = "hearth-chat-" + hash(realm.lowercase() + "|" + address.lowercase())
     /** The store file and its Keystore key gone (an account detached; the store is unreadable without the key anyway). */
     fun erase(context: Context, realm: String, address: String) {
         runCatching { store(context, realm, address).delete() }
         secret(context, realm, address).delete()
+        sessionKeys(context, realm, address, AndroidBootId(context)).forget()
+        rollbackFloor(context, realm, address).forget()
     }
     private fun safe(s: String) = s.lowercase().replace(Regex("[^a-z0-9.-]"), "_")
     internal fun hash(s: String): String =

@@ -109,6 +109,8 @@ data class ChatThread(
     val conv: ConversationRow,
     val messages: List<ThreadMessage>,
     val idents: Map<String, PersonTrust>,
+    /** an offered copy waiting for "Replace it" / "Keep mine" (0.1.2) */
+    val replacement: Replacement? = null,
 ) { override fun toString() = "ChatThread(${conv.gid.take(6)}, ${messages.size})" }
 
 data class SearchHit(val gid: String, val id: String, val ts: Long, val from: String?, val text: String) { override fun toString() = "SearchHit" }
@@ -118,3 +120,6 @@ data class SafetyInfo(val address: String, val number: String, val qr: String, v
 data class DeviceRow(val id: String, val label: String, val kind: String, val lastSeen: String?, val current: Boolean)
 
 data class ChatSettings(val whoMayStart: String, val messageRequests: Boolean, val vocab: String)
+
+/** An offered copy of a conversation (0.1.2 `PendingReplacementInfo`), as the screens show it. */
+data class Replacement(val gid: String, val inviter: String?, val offered: List<String>, val mine: List<String>) { override fun toString() = "Replacement(${gid.take(6)})" }

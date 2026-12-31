@@ -111,7 +111,7 @@ class ChatEngine(
     }
 
     /** The realm's half of first use (again after a failure: the records say how far it got). */
-    private suspend fun register() {
+    private suspend fun register(code: String? = null) {
         var me = getJ<Me>("state", "me")
         if (me == null) {
             val body = buildJsonObject { put("label", label); put("kind", kind) }.toString()
@@ -131,7 +131,7 @@ class ChatEngine(
                 putJ("state", "me", m)
                 persist()
             }
-            api.call("PUT", "/identity", m.identity)
+            putIdentity(m.identity!!, code)
             api.call("POST", "/keypackages", cl().keyPackagesBody(KEY_PACKAGES.toUInt()))
             m = m.copy(published = true, identity = null)
             putJ("state", "me", m)
@@ -143,12 +143,38 @@ class ChatEngine(
     }
 
     /**
+     * `chat-identity-set` (hearthd 0.144.0): a NEW key over an account's existing one needs a second-factor `code` when
+     * the account has one (403 `needs: code`, reason missing|wrong|reused|expired) -- the same body is sent again with
+     * `code`; without a second factor it is limited to once an hour (429 Retry-After).
+     */
+    private suspend fun putIdentity(identity: String, code: String?) {
+        val body = if (code.isNullOrBlank()) identity else
+            kotlinx.serialization.json.JsonObject(RecordJson.parseToJsonElement(identity).jsonObject + ("code" to JsonPrimitive(code.trim()))).toString()
+        try {
+            api.call("PUT", "/identity", body)
+        } catch (e: ApiError) {
+            val needs = (e.details?.get("needs") as? JsonPrimitive)?.contentOrNull
+            if (e.status == 403 && needs == "code") throw IdentityCodeNeeded((e.details?.get("reason") as? JsonPrimitive)?.contentOrNull ?: "missing", e.message ?: "")
+            if (e.status == 429) throw ChatProblem(RelayWords.identityTooSoon(e))
+            throw e
+        }
+    }
+
+    /** Whether this device's identity and key packages are on the relay (first use, or a re-setup, finished). */
+    fun isRegistered(): Boolean = runCatching { getJ<Me>("state", "me")?.published == true }.getOrDefault(true)
+
+    /** Finish first use: publish the identity (again), with the person's second-factor [code] when the relay asked. */
+    suspend fun finishRegistration(code: String? = null) = run { register(code) }
+
+    /**
      * The account's devices that the new identity's signed list does not name (left over from before chat was set up
      * again here) are removed from the relay; until that worked once, it is tried again at every start.
      */
     private suspend fun pruneOwnStale() {
         val me = getJ<Me>("state", "me") ?: return
         if (!me.published || me.stale_pruned) return
+        // 0.1.2: the core wants this account's own signed list taken in first
+        runCatching { fetchTrust(address) }
         val ok = runCatching { StaleDevices.prune(api) { answer -> cl().staleOwnDevices(answer) } }.isSuccess
         if (ok) { putJ("state", "me", me.copy(stale_pruned = true)); persist() }
     }
@@ -307,9 +333,24 @@ class ChatEngine(
             when (e) {
                 is ChatEvent.Joined -> {
                     val gid = e.groupId
-                    set(gid, m(gid).copy(request = e.request, inviter = e.inviter, last_ts = now(), active = true))
-                    addSystem(gid, if (e.inviter != null && e.inviter != address) "${e.inviter} started this conversation with you." else "You joined.")
-                    if (e.inviter != address) arrived++
+                    val r = e.replaced
+                    when {
+                        // 0.1.2: an offered copy of a conversation this device still has: nothing changed yet; the
+                        // person chooses (the thread's banner: Replace it / Keep mine; the core keeps it across restarts)
+                        r != null && r.needsConfirmation -> {
+                            m(gid)
+                            addSystem(gid, "${e.inviter ?: "Someone"} offers another copy of this conversation. Nothing changed yet: choose above.")
+                        }
+                        r != null -> {
+                            set(gid, m(gid).copy(inviter = e.inviter, last_ts = now(), active = true))
+                            addSystem(gid, "You were added back to this conversation${e.inviter?.let { " by $it" } ?: ""}.")
+                        }
+                        else -> {
+                            set(gid, m(gid).copy(request = e.request, inviter = e.inviter, last_ts = now(), active = true))
+                            addSystem(gid, if (e.inviter != null && e.inviter != address) "${e.inviter} started this conversation with you." else "You joined.")
+                            if (e.inviter != address) arrived++
+                        }
+                    }
                 }
                 is ChatEvent.Message -> {
                     val gid = e.groupId
@@ -458,7 +499,10 @@ class ChatEngine(
             ThreadMessage(m.id, m.ts, m.from, m.from == address, m.kind, m.text, m.deleted, m.edited, m.state, quote, reacts[m.id] ?: emptyMap())
         }
         val idents = conv.others.associateWith { a -> PersonTrust(verified = runCatching { cl().isVerified(a) }.getOrDefault(false), changed = getJ<IdentRec>("ident", a)?.changed == true) }
-        ChatThread(conv, messages, idents)
+        val rep = runCatching { cl().pendingReplacements() }.getOrDefault(emptyList()).firstOrNull { it.groupId == gid }?.let { p ->
+            Replacement(gid, p.inviter?.address, p.members.map { it.address }.distinct(), conv.people)
+        }
+        ChatThread(conv, messages, idents, rep)
     }
 
     /** The conversation on the screen (its unread count goes to 0); null: none. */
@@ -684,6 +728,30 @@ class ChatEngine(
 
     suspend fun removeConversation(gid: String) = run { forgetConversation(gid); persist(); emit(ChatSignal.Changed) }
 
+    /** The offered copies waiting for the person's choice (0.1.2; kept by the core across restarts). */
+    suspend fun replacements(): List<Replacement> = run {
+        runCatching { cl().pendingReplacements() }.getOrDefault(emptyList()).map { p ->
+            val mine = cl().conversations().firstOrNull { it.groupId == p.groupId }?.members?.map { it.address }?.distinct().orEmpty()
+            Replacement(p.groupId, p.inviter?.address, p.members.map { it.address }.distinct(), mine)
+        }
+    }
+
+    /** "Replace it": the offered copy is joined, this phone's own state of the conversation dropped. */
+    suspend fun confirmReplace(gid: String) = run {
+        val ev = cl().confirmReplace(gid)
+        applyEvents(listOf(ev), emptyList())
+        persist()
+        emit(ChatSignal.Changed)
+    }
+
+    /** "Keep mine": the offered copy is dropped. */
+    suspend fun declineReplace(gid: String) = run {
+        cl().declineReplace(gid)
+        addSystem(gid, "You kept your copy of this conversation.")
+        persist()
+        emit(ChatSignal.Changed)
+    }
+
     /** Nobody is started with or added while their new safety number waits to be accepted on this phone. */
     private fun requireAccepted(addresses: List<String>) {
         for (a in addresses) if (getJ<IdentRec>("ident", a)?.changed == true) throw IdentityNotAccepted(a, StaleDevices.notAccepted(a))
@@ -692,7 +760,11 @@ class ChatEngine(
     /** "Remove old devices": commit the removal of the members their account's current list does not name. */
     suspend fun removeStale(gid: String) = run {
         syncInner()
-        if (cl().conversations().firstOrNull { it.groupId == gid }?.staleDevices.isNullOrEmpty()) return@run
+        val stale = cl().conversations().firstOrNull { it.groupId == gid }?.staleDevices.orEmpty()
+        if (stale.isEmpty()) return@run
+        // 0.1.2: each stale member's account list is fetched again first (from this button, never a timer): a relay
+        // that withheld a newer list must not make this phone remove a device the person approved
+        for (a in stale.map { it.address }.distinct()) fetchTrust(a)
         postCommit(gid) { cl().removeStale(gid) ?: throw ChatProblem("No old devices are left in this conversation.") }
         addSystem(gid, "You removed old devices from the conversation.")
         persist()
@@ -808,6 +880,9 @@ class ChatEngine(
 
 /** A plain sentence for the person (an address that is not one, nothing to send ...). */
 open class ChatProblem(message: String) : Exception(message)
+
+/** The relay asks for a second-factor code before it takes a new identity key (hearthd 0.144.0). */
+class IdentityCodeNeeded(val reason: String, val relayWords: String) : ChatProblem(RelayWords.codeWords(reason))
 
 /** [address]'s safety number changed and was not accepted on this phone: the screen offers its Safety number page. */
 class IdentityNotAccepted(val address: String, message: String) : ChatProblem(message)
