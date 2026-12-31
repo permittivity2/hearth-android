@@ -34,6 +34,8 @@ class ContactsRepository(
     private val abilitiesOf: () -> ContactsAbilities = { ContactsAbilities.ALL },
     /** A photo made small for the phone's copy (the app: a JPEG of [PhotoBytes.THUMB] px at most). */
     private val shrink: (ByteArray) -> ByteArray = PhotoBytes::thumbnail,
+    /** 0.16.0: which phone contacts went up as which cards, and the upload waiting to go. */
+    val uploads: PhoneUploadStore = InMemoryPhoneUploadStore(),
     private val onQueued: () -> Unit = {},
 ) {
     val abilities: ContactsAbilities get() = abilitiesOf()
@@ -136,12 +138,44 @@ class ContactsRepository(
         return after
     }
 
-    // ---- this phone's own contacts: kept apart, never sent ----
+    // ---- the phone's contacts into the Hearth address book (0.16.0) ----
 
-    /** The phone's address book as read now replaces the earlier import; nothing of it goes to the suite. */
+    /** What an earlier version imported to be kept on this phone only (offered for upload once, removed once uploaded). */
     suspend fun importFromPhone(read: List<Contact>): Int { phone.replaceAll(read); return phone.count() }
     suspend fun removePhoneImports() = phone.clear()
     suspend fun phoneContacts(): List<Contact> = phone.all()
+    /** The old on-this-phone contacts as a book for the upload preview (no accounts: they were read before). */
+    suspend fun legacyBook(): PhoneBook = PhoneBook(phone.all().map { PhoneEntry(it.uid.removePrefix(Contact.PHONE_PREFIX), it) }, emptyList())
+
+    /** The preview of [book]: everything ticked, each contact new, changed or the same as uploaded before. */
+    suspend fun preview(book: PhoneBook, photos: Boolean = false): PhoneSelection =
+        PhoneSelection(book, PhoneSelection.kinds(book.entries, uploads.uploaded(), photos), photos = photos)
+    /** The kinds again for photos on or off (a photo changes what counts as changed). */
+    suspend fun rekind(sel: PhoneSelection, photos: Boolean): PhoneSelection = sel.copy(photos = photos, kinds = PhoneSelection.kinds(sel.book.entries, uploads.uploaded(), photos))
+    /** Whether anything was ever uploaded from this phone (the menu then says Update). */
+    suspend fun everUploaded(): Boolean = uploads.uploaded().isNotEmpty()
+
+    /** The confirmed preview: its chosen contacts become the queue (nothing is sent before this). Answers how many. */
+    suspend fun queueUpload(sel: PhoneSelection): Int {
+        val rows = PhoneUploader.queueRows(sel.chosen, sel.kinds, uploads.uploaded(), sel.photos)
+        uploads.replaceQueue(rows)
+        return rows.size
+    }
+    val uploadProgress: Flow<UploadProgress> get() = uploads.progress
+
+    /** Sends the queue (the app's background job calls this); then the old phone-only copies that went up are removed. */
+    suspend fun runUpload(stop: () -> Boolean = { false }, onBatch: suspend (UploadProgress) -> Unit = {}): PhoneUploader.Outcome {
+        val out = PhoneUploader({ api }, uploads).run(stop, onBatch)
+        val up = uploads.uploaded()
+        val left = phone.all()
+        if (left.any { it.uid.removePrefix(Contact.PHONE_PREFIX) in up }) phone.replaceAll(left.filterNot { it.uid.removePrefix(Contact.PHONE_PREFIX) in up })
+        if (out.done > 0) runCatching { refresh() }
+        return out
+    }
+    /** Cancel: what is not sent yet is forgotten (what went up stays up, and is remembered). */
+    suspend fun cancelUpload() = uploads.clearQueue()
+    /** The finished run's summary was read: the queue goes. */
+    suspend fun clearFinishedUpload() { if (!UploadProgress.of(uploads.queue()).active) uploads.clearQueue() }
     suspend fun restore(uid: String): Contact = apiCall { api.restore(uid) }.also { store.put(it) }
     suspend fun import(text: String, name: String?): ImportResult = apiCall { api.import(ImportRequest(text = text, name = name)) }
 

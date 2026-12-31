@@ -53,9 +53,9 @@ import java.io.IOException
 import java.util.Collections
 
 /**
- * 0.15.0: the compose screen's recipient dropdown on a device, over a fake suite (an OkHttp interceptor answering
- * mail-recipients and mail-identities) and a fake phone source: the rows with their icons and TalkBack words, a tap and
- * the hardware keyboard accepting, the account's masked address never offered, only the typed text sent, offline.
+ * 0.15.0/0.16.0: the compose screen's recipient dropdown on a device, over a fake suite (an OkHttp interceptor answering
+ * mail-recipients and mail-identities): the rows with their icons and TalkBack words, a tap and the hardware keyboard
+ * accepting, the account's masked address never offered, only the typed text sent, offline = the app's copy of the book.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -64,6 +64,8 @@ class RecipientSuggestionsTest {
 
     /** Every request the fake suite saw: method + path + query. */
     private val seen: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    /** The bodies mail-send received. */
+    private val sent: MutableList<String> = Collections.synchronizedList(mutableListOf())
     @Volatile private var offline = false
 
     private inner class FakeSuite : Interceptor {
@@ -76,10 +78,15 @@ class RecipientSuggestionsTest {
                 "/api/v1/mail/identities" -> 200 to """{"default":"ann@example.com","own_domain":"*@ann.example.com","total":2,
                     "items":[{"address":"ann@example.com","kind":"own","default":true},{"address":"*@ann.example.com","kind":"own-domain-pattern"}]}"""
                 "/api/v1/mail/recipients" -> 200 to ("""{"items":[
-                    {"name":"Annie Book","address":"annie@book.org","source":"contact","last_used":null,"contact_id":"c1","starred":true},
+                    {"name":"Annie Book","address":"annie@book.org","source":"contact","last_used":null,"contact_id":"c1","favorite":true},
+                    {"name":"Andrea Card","address":"andrea@card.example","source":"contact","last_used":null,"contact_id":"c2","favorite":false},
                     {"name":"","address":"anders@recent.org","source":"recent","last_used":"2026-12-29T10:00:00Z","contact_id":null},
                     {"name":"Shop mask","address":"shop@ann.example.com","source":"recent","last_used":"2026-12-30T10:00:00Z","contact_id":null}
                   ],"total":3,"q":"$q"}""".takeIf { q.startsWith("an") } ?: """{"items":[],"total":0,"q":"$q"}""")
+                "/api/v1/mail/send" -> {
+                    sent += req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+                    200 to """{"message_id":"<m1@example.test>","to":[],"saved_to":"Sent"}"""
+                }
                 else -> 404 to """{"error": "not here"}"""
             }
             return Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("x").body(body.toResponseBody("application/json".toMediaType())).build()
@@ -92,16 +99,16 @@ class RecipientSuggestionsTest {
         Ability("mail-send", method = "POST", path = "/api/v1/mail/send"),
     ))
 
-    /** The phone's own contact: matched on the device, never in a request. */
-    private val phone = DeviceRecipientSource { q, _ ->
-        listOf(RecipientCandidate("andrea@phone-only.example", "Andrea Phone", RecipientOrigin.PHONE)).filter { RecipientRanking.matchTier(q, it) != null }
+    /** The app's copy of the Hearth address book: asked only when the suite cannot be. */
+    private val cachedBook = DeviceRecipientSource { q, _ ->
+        listOf(RecipientCandidate("andrea@card.example", "Andrea Card", RecipientOrigin.CONTACT)).filter { RecipientRanking.matchTier(q, it) != null }
     }
 
     private fun show(dark: Boolean = false): MailRepository {
         val base = "https://api.example.test/".toHttpUrl()
         val client = HearthClient(Suite("example.test", base, base, base), FixedToken("t"), OkHttpClient.Builder().addInterceptor(FakeSuite()).build(), "test")
         val book = IdentityBook { apiCall { client.api.mailIdentities() } }
-        val suggester = RecipientSuggester(ApiRecipientSource(client) { index }, listOf(phone),
+        val suggester = RecipientSuggester(ApiRecipientSource(client) { index }, offline = listOf(cachedBook),
             isOwn = { MailRepository.ownAddressFilter(FromRules.of(book.get(false), "ann@example.com")) })
         val repo = MailRepository(client, { index }, InMemoryMailCache(), MailLive(), account = { "ann@example.com" }, book = book, recipients = suggester)
         compose.setContent { HearthTheme(darkTheme = dark) { ComposeScreen(repo, ComposeSeed(), onDone = {}, onBack = {}) } }
@@ -116,26 +123,24 @@ class RecipientSuggestionsTest {
         show()
         field("to").performTextInput("an")
         waitForRows(3)
-        // the starred contact first, then the recent one, the phone's last; the masked address of the account never
+        // the favorite first, then the one written to lately, then the other card; the masked address of the account never
         compose.onNodeWithTag("recipient-count").assertTextContains("3 suggestions")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         compose.onNodeWithTag("recipient-suggestion-0").assert(hasContentDescription("Annie Book, annie@book.org, from your address book, starred"))
         compose.onNodeWithTag("recipient-suggestion-1").assert(hasContentDescription("anders@recent.org, recently written to"))
-        compose.onNodeWithTag("recipient-suggestion-2").assert(hasContentDescription("Andrea Phone, andrea@phone-only.example, from this phone"))
+        compose.onNodeWithTag("recipient-suggestion-2").assert(hasContentDescription("Andrea Card, andrea@card.example, from your address book"))
         assertEquals(0, compose.onAllNodesWithTag("recipient-suggestion-3").fetchSemanticsNodes().size)
-        compose.onNodeWithTag("recipient-origin-contact", useUnmergedTree = true).assertExists()
+        assertEquals(2, compose.onAllNodesWithTag("recipient-origin-contact", useUnmergedTree = true).fetchSemanticsNodes().size)
         compose.onNodeWithTag("recipient-origin-recent", useUnmergedTree = true).assertExists()
-        compose.onNodeWithTag("recipient-origin-phone", useUnmergedTree = true).assertExists()
 
         compose.onNodeWithTag("recipient-suggestion-0").performClick()
         compose.waitForIdle()
         field("to").assertTextContains("Annie Book <annie@book.org>, ")
         compose.onNodeWithTag("recipient-suggestions").assertDoesNotExist()
 
-        // only the typed text went to the suite, never a phone contact
+        // only the typed text went to the suite
         val asked = seen.filter { it.contains("/mail/recipients") }
         assertTrue("asked: $asked", asked.isNotEmpty() && asked.all { it.matches(Regex("GET /api/v1/mail/recipients\\?q=an?&limit=\\d+")) })
-        assertTrue("a phone contact reached the suite: $seen", seen.none { it.contains("phone-only") || it.contains("andrea") })
     }
 
     @Test fun theHardwareKeyboardMovesAndTakesARowInCc() {
@@ -169,14 +174,37 @@ class RecipientSuggestionsTest {
             MailRepository.splitAddresses("x1@example.org, Y Two <y2@example.org>; z3@example.org"))
     }
 
-    @Test fun offlineThePhoneStillAnswers() {
+    @Test fun offlineTheAppsCopyOfTheAddressBookAnswers() {
         offline = true
         show()
         field("to").performTextInput("andr")
         waitForRows(1)
-        compose.onNodeWithTag("recipient-count").assertTextContains("1 suggestion (offline: this phone and recent mail only)")
-        compose.onNodeWithTag("recipient-suggestion-0").assert(hasContentDescription("Andrea Phone, andrea@phone-only.example, from this phone"))
+        compose.onNodeWithTag("recipient-count").assertTextContains("1 suggestion (offline: from the copy on this phone)")
+        compose.onNodeWithTag("recipient-suggestion-0").assert(hasContentDescription("Andrea Card, andrea@card.example, from your address book"))
         field("to").performTextClearance()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("recipient-suggestions").fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** 0.16.0: an Outlook-style pasted list -- names with commas, `;` between -- with a stray word: said under To before
+     *  sending, Send refused with the same words; fixed, it goes as plain addresses while the outbox row keeps the names. */
+    @Test fun anOutlookPastedListIsJudgedBeforeSendingAndGoesAsPlainAddresses() {
+        val repo = show()
+        field("to").performTextInput("Gardner, Jeff <jeff@x.com>; Other, Ann <ann@y.org>; bob;")
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("recipient-to-problem", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("recipient-to-problem", useUnmergedTree = true).assertTextContains("'bob' is not an address")
+        compose.onNodeWithTag("send").performClick()
+        compose.waitForIdle()
+        assertTrue("nothing queued", kotlinx.coroutines.runBlocking { repo.cache.outboxAll() }.isEmpty())
+        field("to").performTextClearance()
+        field("to").performTextInput("Gardner, Jeff <jeff@x.com>; Other, Ann <ann@y.org>; ann@y.org")
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipient-to-problem", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("send").performClick()
+        compose.waitUntil(5_000) { kotlinx.coroutines.runBlocking { repo.cache.outboxAll() }.isNotEmpty() }
+        val item = kotlinx.coroutines.runBlocking { repo.cache.outboxAll() }.single()
+        assertEquals(listOf("\"Gardner, Jeff\" <jeff@x.com>", "\"Other, Ann\" <ann@y.org>"), item.to)
+        kotlinx.coroutines.runBlocking { hearth.android.feature.mail.OutboxSender(repo) { null }.drain() }
+        val body = org.json.JSONObject(sent.single())
+        assertEquals("[\"jeff@x.com\",\"ann@y.org\"]", body.getJSONArray("to").toString())
     }
 }

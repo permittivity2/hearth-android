@@ -29,10 +29,15 @@ person's data beyond what they download; every screen asks the API and shows its
   `Recipients.kt`, `RecipientLookup.kt`, `RecipientFieldUi.kt`): `RecipientSuggester` asks a `ServerRecipientSource`
   (`ApiRecipientSource`: `mail-recipients`, else contacts-list) and the `DeviceRecipientSource`s side by side, drops
   the account's own addresses (`FromRules`), merges by address and ranks with `RecipientRanking` (pure, JVM-tested);
-  `RecipientLookup` debounces 150 ms and cancels a stale lookup; the app adds the phone's sources
-  (`ImportedPhoneRecipients`, `OsContactsRecipients` behind the Settings switch) in `AccountGraph.recipients`, which
-  lives as long as the account so the suite's answers are cached for the session. Nothing a phone source returns is
-  ever passed to the server source. **feature/chat** -- `ChatRepository`
+  `RecipientLookup` debounces 150 ms and cancels a stale lookup; `AccountGraph.recipients` lives as long as the
+  account so the suite's answers are cached for the session. 0.16.0: the server is the only source (the Sent copy
+  beside contacts-list on a suite without mail-recipients; offline the app's copies of Sent and of the address book,
+  `CachedBookRecipients`). `AddressList` reads every To/Cc/Bcc text and header leniently; mail-send gets plain
+  addresses. **The phone's contacts into Hearth** (0.16.0, feature/contacts `PhoneUpload.kt`, `PhoneImportScreen.kt`,
+  app `ContactsUploadWorker`): `PhoneContactsReader.readBook` (the merged ContactsContract with each contact's
+  accounts), `PhoneSelection` (the preview, pure), the Room tables `phone_uploads` (lookup key -> UID + hash) and
+  `upload_queue` (the confirmed preview, kept until sent), `PhoneUploader` (contacts-import batches of 100,
+  contacts-update for changes). **feature/chat** -- `ChatRepository`
   (a stub over the index) and a screen that says what the suite offers.
 - **app** -- `HearthGraph` (the object graph), `MainActivity` (onboarding or home by the auth state; the connect
   link from an Intent), `OnboardingScreen` (three ways in), `ConnectScreen`/`ConnectViewModel` (the sign-in steps),

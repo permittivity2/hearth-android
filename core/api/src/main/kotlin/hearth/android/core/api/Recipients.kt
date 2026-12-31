@@ -28,6 +28,8 @@ data class RecipientRow(
     @SerialName("contact_id") val contactId: JsonElement? = null,
     val label: String? = null,
     @Serializable(with = LooseBoolean::class) val starred: Boolean = false,
+    /** hearthd 0.138.0's word for a starred card. */
+    @Serializable(with = LooseBoolean::class) val favorite: Boolean = false,
     /** How often the account wrote to it, when the suite counts it. */
     val count: Long? = null,
 ) {

@@ -22,8 +22,8 @@ android {
         applicationId = hearthApplicationId
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "0.15.0"
+        versionCode = 17
+        versionName = "0.16.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // The OAuth redirect: <applicationId>:/oauth2redirect (RFC 8252 private-use scheme), caught by AppAuth's receiver.

@@ -416,7 +416,7 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
             if (index.hasContacts) contactsGraph(nav, { Pim.contacts(context, acct) }, invites = inviteIcon, onMail = { address ->
                 if (index.hasMail) nav.navigate(MailRoutes.compose(ComposeSeed(to = address)))
                 else runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_SENDTO, Uri.parse("mailto:" + Uri.encode(address)))) }
-            })
+            }, startUpload = { hearth.android.app.ContactsUploadWorker.start(context, acct.baseDomain) }, stopUpload = { hearth.android.app.ContactsUploadWorker.stop(context, acct.baseDomain) })
         }
         }
         }

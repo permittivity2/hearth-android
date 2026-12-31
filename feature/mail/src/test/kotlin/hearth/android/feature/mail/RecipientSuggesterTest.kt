@@ -44,9 +44,9 @@ class RecipientSuggesterTest {
         assertEquals(listOf("ann@y.org", "joanne@x.org"), r.map { it.address })
     }
 
-    @Test fun `starred then frequency x recency then phone-only last, deterministic whatever the order`() {
+    @Test fun `starred then frequency x recency then the name, deterministic whatever the order`() {
         val input = listOf(
-            c("al1@p.org", "Al Phone", RecipientOrigin.PHONE),
+            c("al1@p.org", "Al Zed"),
             c("al2@x.org", "Al Old", RecipientOrigin.RECENT, times = 10, last = now - 365 * day),
             c("al3@x.org", "Al Fresh", RecipientOrigin.RECENT, times = 3, last = now - 1 * day),
             c("al4@x.org", "Al Star", starred = true),
@@ -65,7 +65,7 @@ class RecipientSuggesterTest {
 
     @Test fun `one row per address, case-insensitive, with the address book's name and icon`() {
         val r = RecipientRanking.rank("bo", listOf(
-            c("Bob@Example.com", "bobby", RecipientOrigin.PHONE),
+            c("Bob@Example.com", "bobby", RecipientOrigin.RECENT),
             c("bob@example.com", "", RecipientOrigin.RECENT, times = 2, last = now),
             c("BOB@example.com", "Bob Builder", RecipientOrigin.CONTACT),
         ), now)
@@ -110,13 +110,32 @@ class RecipientSuggesterTest {
         assertEquals(setOf("me@example.test", "meg@x.org"), s.suggest("me").items.map { it.address }.toSet())
     }
 
-    @Test fun `offline the phone's sources still answer and the answer says so`() = runTest {
-        val s = RecipientSuggester(ServerRecipientSource { _, _ -> throw IOException("no network") },
-            listOf(DeviceRecipientSource { q, _ -> listOf(c("pat@phone.org", "Pat", RecipientOrigin.PHONE)).filter { RecipientRanking.matchTier(q, it) != null } }), now = { now })
+    @Test fun `offline the app's copies of Sent and of the address book answer, and the answer says so`() = runTest {
+        var bookAsked = 0
+        val sent = DeviceRecipientSource { q, _ -> listOf(c("pam@sent.org", "Pam", RecipientOrigin.RECENT, times = 1, last = now)).filter { RecipientRanking.matchTier(q, it) != null } }
+        val book = DeviceRecipientSource { q, _ -> bookAsked++; listOf(c("pat@book.org", "Pat", starred = true)).filter { RecipientRanking.matchTier(q, it) != null } }
+        var online = false
+        val s = RecipientSuggester(ServerRecipientSource { _, _ -> if (online) listOf(c("pa@server.org", "Pa Server")) else throw IOException("no network") },
+            local = listOf(sent), localWhen = { false }, offline = listOf(book), now = { now })
         val r = s.suggest("pa")
         assertTrue(r.offline)
-        assertEquals("pat@phone.org", r.items.single().address)
-        assertEquals(RecipientOrigin.PHONE, r.items.single().origin)
+        assertEquals(listOf("pat@book.org", "pam@sent.org"), r.items.map { it.address })
+        assertEquals(1, bookAsked)
+        // with mail-recipients answering, neither copy is asked: the server alone
+        online = true
+        val r2 = s.suggest("pa ")
+        assertFalse(r2.offline)
+        assertEquals(listOf("pa@server.org"), RecipientSuggester(ServerRecipientSource { _, _ -> listOf(c("pa@server.org", "Pa Server")) },
+            local = listOf(sent), localWhen = { false }, offline = listOf(book), now = { now }).suggest("pa").items.map { it.address })
+        assertEquals(1, bookAsked)
+    }
+
+    @Test fun `favorite from mail-recipients counts as starred`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"items":[{"name":"Zed","address":"zed@x.org","source":"contact","favorite":false},{"name":"Zara","address":"zara@x.org","source":"contact","favorite":true}],"total":2,"q":"z","unavailable":{}}"""))
+        val idx = AbilityIndex(abilities = listOf(Ability("mail-recipients", path = "/api/v1/mail/recipients")))
+        val r = RecipientSuggester(ApiRecipientSource(client(), { idx }), now = { now }).suggest("z")
+        assertEquals(listOf("zara@x.org", "zed@x.org"), r.items.map { it.address })
+        assertTrue(r.items[0].starred)
     }
 
     private fun client() = HearthClient(Suite("example.test", server.url("/"), server.url("/"), server.url("/")), FixedToken("t"), userAgent = "test")
@@ -125,18 +144,17 @@ class RecipientSuggesterTest {
         server.enqueue(MockResponse().setBody("""{"items":[{"name":"Ann Lee","address":"ann@x.org","source":"contact","last_used":null,"contact_id":"c1"},
             {"name":"","address":"anna@y.org","source":"recent","last_used":"2026-12-29T10:00:00Z","contact_id":null,"label":"work"}],"total":2,"q":"an"}"""))
         val idx = AbilityIndex(abilities = listOf(Ability("mail-recipients", path = "/api/v1/mail/recipients"), Ability("contacts-list", path = "/api/v1/contacts")))
-        val phone = DeviceRecipientSource { _, _ -> listOf(c("andy@secret-phone.org", "Andy", RecipientOrigin.PHONE)) }
-        val s = RecipientSuggester(ApiRecipientSource(client(), { idx }), listOf(phone), now = { now })
+        // the Sent copy is not asked beside mail-recipients (it merges recent mail itself)
+        val sentCopy = DeviceRecipientSource { _, _ -> listOf(c("andy@sent-copy.org", "Andy", RecipientOrigin.RECENT)) }
+        val s = RecipientSuggester(ApiRecipientSource(client(), { idx }), listOf(sentCopy), localWhen = { false }, now = { now })
         val r = s.suggest("an")
-        assertEquals(setOf("ann@x.org", "anna@y.org", "andy@secret-phone.org"), r.items.map { it.address }.toSet())
+        assertEquals(setOf("ann@x.org", "anna@y.org"), r.items.map { it.address }.toSet())
         assertEquals(RecipientOrigin.RECENT, r.items.first { it.address == "anna@y.org" }.origin)
         assertEquals("work", r.items.first { it.address == "anna@y.org" }.label)
-        assertEquals("andy@secret-phone.org", r.items.last().address)
         val req = server.takeRequest()
         assertEquals("/api/v1/mail/recipients", req.requestUrl!!.encodedPath)
         assertEquals(setOf("q", "limit"), req.requestUrl!!.queryParameterNames)
         assertEquals("an", req.requestUrl!!.queryParameter("q"))
-        assertFalse("a phone contact went to the server", req.requestLine.contains("secret-phone") || req.body.readUtf8().contains("secret-phone"))
         s.suggest("an")
         assertEquals("the second ask comes from the session's cache", 1, server.requestCount)
     }

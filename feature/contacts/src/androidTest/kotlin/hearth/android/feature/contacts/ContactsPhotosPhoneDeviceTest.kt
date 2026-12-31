@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -74,6 +75,13 @@ class ContactsPhotosPhoneDeviceTest {
         val phone = RoomPhoneContactsStore(room)
         phone.replaceAll(listOf(phoneContact("k1", "Pat Phone")))
         assertEquals(1, phone.count())
+        // 0.16.0's tables came with the migrations 1 -> 2 -> 3
+        val uploads = RoomPhoneUploadStore(room)
+        uploads.markUploaded(listOf(UploadedRow("k1", PhoneUid.of("k1"), "h", 1)))
+        uploads.replaceQueue(listOf(UploadQueueRow("k2", 0, "Two", PhoneUid.of("k2"), "BEGIN:VCARD", "{}", "h2", update = false)))
+        assertEquals(PhoneUid.of("k1"), uploads.uploaded()["k1"]!!.uid)
+        assertEquals(listOf("k2"), uploads.queue().map { it.key })
+        assertFalse(uploads.legacyOfferDismissed()); uploads.dismissLegacyOffer(); assertTrue(uploads.legacyOfferDismissed())
         room.close()
         context.deleteDatabase(name)
         Unit
@@ -118,7 +126,7 @@ class ContactsPhotosPhoneDeviceTest {
         runBlocking { phone.replaceAll(listOf(phoneContact("k1", "Mia Phone", tels = listOf(Typed("+1 555 0142", "cell"))))) }
         val repo = ContactsRepository({ throw ApiError(0, "no connection") }, InMemoryContactsStore(), phone)
         compose.setContent { ContactScreen(repo, "phone-k1", onBack = {}, onEdit = {}, onMail = {}) }
-        compose.waitUntil(5_000) { runCatching { compose.onNodeWithText(PHONE_ONLY_NOTICE).assertIsDisplayed() }.isSuccess }
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithText(PHONE_ONLY_DETAIL).assertIsDisplayed() }.isSuccess }
         compose.onNodeWithText(PHONE_ONLY_LABEL).assertIsDisplayed()
         compose.onNodeWithText("Call").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithText("Add photo").fetchSemanticsNodes().isEmpty())
@@ -126,13 +134,22 @@ class ContactsPhotosPhoneDeviceTest {
         assertTrue(runCatching { compose.onNodeWithContentDescription("Make a favorite").assertIsDisplayed() }.isFailure)
     }
 
-    @Test fun theImportSaysExactlyWhereTheContactsStay() {
-        val repo = ContactsRepository({ throw ApiError(0, "no connection") }, InMemoryContactsStore())
-        compose.setContent { ContactsListScreen(repo, onOpen = {}, onNew = {}, onTrash = {}) }
+    @Test fun theMenuOffersTheImportIntoHearthAndTheOldPhoneOnlyContactsAreOfferedOnce() {
+        val phone = InMemoryPhoneContactsStore()
+        runBlocking { phone.replaceAll(listOf(phoneContact("k1", "Mia Phone"), phoneContact("k2", "Max Phone"))) }
+        val repo = ContactsRepository({ throw ApiError(0, "no connection") }, InMemoryContactsStore(), phone)
+        val asked = mutableListOf<Boolean>()
+        compose.setContent { ContactsListScreen(repo, onOpen = {}, onNew = {}, onTrash = {}, onPhoneImport = { asked += it }) }
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithText("You have 2 contacts saved only on this phone. Upload them to Hearth?").assertIsDisplayed() }.isSuccess }
+        compose.onNodeWithTag("legacy-upload").performClick()
         compose.onNodeWithContentDescription("More").performClick()
-        compose.onNodeWithText("Import from this phone").performClick()
-        compose.onNodeWithText("Contacts imported here stay on this phone only. They are never sent to the server. Syncing contacts to the server will need an encrypted account.").assertIsDisplayed()
-        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Import my phone's contacts into Hearth").performClick()
+        assertEquals(listOf(true, false), asked)
+        assertTrue(compose.onAllNodesWithText("Contacts imported here stay on this phone only", substring = true).fetchSemanticsNodes().isEmpty())
+        // Not now: the offer does not come back
+        compose.onNodeWithText("Not now").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("legacy-offer").fetchSemanticsNodes().isEmpty() }
+        assertTrue(runBlocking { repo.uploads.legacyOfferDismissed() })
     }
 
     @Test fun aCachedPhotoShowsOnTheCardWithChangeAndRemove() {

@@ -56,7 +56,8 @@ object Pim {
             // 0.8.0: the phone's own imports live in the same file (detach deletes them) but their own table, never sent;
             // photos and deleting for good follow the suite's index
             ContactsRepository({ contactsApi ?: ContactsApi.of(a.client()).also { contactsApi = it } }, RoomContactsStore(cdb),
-                phone = RoomPhoneContactsStore(cdb), abilitiesOf = { ContactsAbilities.of(a.index.value) }, onQueued = queued), cdb,
+                phone = RoomPhoneContactsStore(cdb), abilitiesOf = { ContactsAbilities.of(a.index.value) }, onQueued = queued,
+                uploads = hearth.android.feature.contacts.RoomPhoneUploadStore(cdb)), cdb,
             CalendarRepository({ calendarApi ?: CalendarApi.of(a.client()).also { calendarApi = it } }, RoomCalendarStore(kdb), queued,
                 abilities = { a.index.value }, me = { a.address.value }, onCopyChanged = { repo -> planReminders(app, a.baseDomain, repo, a.index.value.hasEventAlarms) }), kdb,
         ).also { if (a.index.value.hasEventAlarms) CalendarReminderWorker.schedule(app) }
@@ -145,5 +146,39 @@ class CalendarReminderWorker(context: Context, params: WorkerParameters) : Corou
             val request = PeriodicWorkRequestBuilder<CalendarReminderWorker>(3, TimeUnit.HOURS).build()
             runCatching { WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request) }
         }
+    }
+}
+
+
+/**
+ * 0.16.0: sends one account's confirmed phone-contacts upload (the queue in its contacts file) in the background, so it
+ * outlives the screen, a rotation and the app going to the background; on a lost connection it waits and resumes where
+ * it was (the queue keeps what is done). Cancel stops it between two batches.
+ */
+class ContactsUploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val bd = inputData.getString(KEY_BD) ?: return Result.failure()
+        val graph = HearthApp.graph(applicationContext)
+        val a = graph.accounts.value.firstOrNull { it.baseDomain == bd } ?: return Result.failure()
+        if (!a.sessions.isSignedIn) return Result.failure()
+        if (a.index.value.abilities.isEmpty()) a.restoreIndex()
+        val out = runCatching {
+            Pim.contacts(applicationContext, a).runUpload(stop = { isStopped }) { p -> setProgress(androidx.work.workDataOf("done" to p.done, "total" to p.total, "failed" to p.failed)) }
+        }.getOrElse { e -> Log.w("Hearth", "contacts upload $bd: ${e.message}"); return Result.retry() }
+        Log.i("Hearth", "contacts upload $bd: done ${out.done}, failed ${out.failed}, left ${out.left}")
+        return if (out.offline || (out.left > 0 && !out.stopped)) Result.retry() else Result.success()
+    }
+
+    companion object {
+        const val KEY_BD = "bd"
+        fun name(bd: String) = "contacts-upload-$bd"
+        fun start(context: Context, bd: String) {
+            val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+            val request = OneTimeWorkRequestBuilder<ContactsUploadWorker>().setConstraints(online)
+                .setInputData(androidx.work.workDataOf(KEY_BD to bd))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
+            runCatching { WorkManager.getInstance(context).enqueueUniqueWork(name(bd), ExistingWorkPolicy.REPLACE, request) }
+        }
+        fun stop(context: Context, bd: String) { runCatching { WorkManager.getInstance(context).cancelUniqueWork(name(bd)) } }
     }
 }

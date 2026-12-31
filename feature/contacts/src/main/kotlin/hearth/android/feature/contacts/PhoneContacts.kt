@@ -29,9 +29,13 @@ interface PhoneContactsStore {
     val version: Flow<Long>
 }
 
-/** The words the import says, exactly (Gardner, 2026-12-28): the phone's contacts never reach the suite. */
-const val PHONE_ONLY_NOTICE = "Contacts imported here stay on this phone only. They are never sent to the server. Syncing contacts to the server will need an encrypted account."
-const val PHONE_ONLY_LABEL = "On this phone only"
+/**
+ * 0.8.0-0.15.0 kept phone imports on this phone only. Gardner reversed that on 2026-12-31 (0.16.0): the phone's contacts
+ * are uploaded into the Hearth address book after a preview ([SERVER_NOTICE]); the contacts still kept here the old way
+ * are offered for upload once ([legacyOffer]) and removed from the phone once uploaded.
+ */
+const val PHONE_ONLY_LABEL = "Only on this phone"
+const val PHONE_ONLY_DETAIL = "Saved only on this phone (an import of an earlier version). Upload it to Hearth from the Contacts menu: Import my phone's contacts into Hearth."
 
 @Entity(tableName = "phone_contacts")
 data class PhoneContactRow(@PrimaryKey val key: String, val name: String, val json: String, val at: Long)
@@ -80,6 +84,39 @@ class InMemoryPhoneContactsStore : PhoneContactsStore {
  * birthday and note. Starred, labels and photos are not taken.
  */
 object PhoneContactsReader {
+    /**
+     * 0.16.0: the phone's merged address book for the upload preview: every contact (keyed by its lookup key) with the
+     * accounts its raw contacts belong to, the accounts with their counts, and -- when [photos] -- each contact's thumbnail.
+     */
+    fun readBook(resolver: ContentResolver, photos: Boolean = false): PhoneBook {
+        val ids = HashMap<String, Long>()
+        resolver.query(ContactsContract.Contacts.CONTENT_URI, arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.LOOKUP_KEY), null, null, null)?.use { c ->
+            while (c.moveToNext()) c.getString(1)?.let { ids[it] = c.getLong(0) }
+        }
+        val accountsOf = HashMap<Long, MutableSet<String>>()
+        val counts = LinkedHashMap<String, Triple<String, String, MutableSet<Long>>>()
+        resolver.query(ContactsContract.RawContacts.CONTENT_URI,
+            arrayOf(ContactsContract.RawContacts.CONTACT_ID, ContactsContract.RawContacts.ACCOUNT_TYPE, ContactsContract.RawContacts.ACCOUNT_NAME),
+            ContactsContract.RawContacts.DELETED + "=0", null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0); val type = c.getString(1).orEmpty(); val name = c.getString(2).orEmpty()
+                val a = PhoneAccount(type, name)
+                accountsOf.getOrPut(id) { mutableSetOf() } += a.key
+                counts.getOrPut(a.key) { Triple(type, name, mutableSetOf()) }.third += id
+            }
+        }
+        val entries = read(resolver).map { ct ->
+            val key = ct.uid.removePrefix(Contact.PHONE_PREFIX)
+            val id = ids[key]
+            val photo = if (photos && id != null) runCatching {
+                ContactsContract.Contacts.openContactPhotoInputStream(resolver, android.content.ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, id), false)?.use { it.readBytes() }
+            }.getOrNull() else null
+            PhoneEntry(key, ct, accountsOf[id].orEmpty(), photo)
+        }
+        val accounts = counts.values.map { (t, n, set) -> PhoneAccount(t, n, set.size) }.sortedWith(compareByDescending<PhoneAccount> { it.count }.thenBy { it.label })
+        return PhoneBook(entries.sortedBy { it.name.lowercase() }, accounts)
+    }
+
     fun read(resolver: ContentResolver): List<Contact> {
         val byId = LinkedHashMap<Long, PhoneCard>()
         resolver.query(

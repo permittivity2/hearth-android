@@ -832,8 +832,15 @@ class ComposeViewModel(private val repo: MailRepository, private val onQueued: (
     fun addDriveFile(file: DriveAttachment) { _state.update { s -> s.copy(driveFiles = if (s.driveFiles.any { it.id == file.id }) s.driveFiles else s.driveFiles + file) } }
     fun removeDriveFile(id: Long) { _state.update { s -> s.copy(driveFiles = s.driveFiles.filterNot { it.id == id }) } }
 
+    /** The three address fields read leniently; the first field's problems in words, or null when all is well. */
+    private fun problemOf(to: String, cc: String, bcc: String): String? {
+        for ((label, text) in listOf("To" to to, "Cc" to cc, "Bcc" to bcc)) AddressList.parse(text).problems.firstOrNull()?.let { return "$label: $it. Fix it or take it out before sending." }
+        return null
+    }
+
     fun send(to: String, cc: String, bcc: String, subject: String, text: String, inReplyTo: String?) {
         val recipients = MailRepository.splitAddresses(to)
+        problemOf(to, cc, bcc)?.let { p -> _state.update { it.copy(error = p) }; return }
         if (recipients.isEmpty()) { _state.update { it.copy(error = "Give at least one recipient.") }; return }
         val s = _state.value
         if (s.attachmentBytes > ATTACHMENT_LIMIT) { _state.update { it.copy(error = "The attachments are over $ATTACHMENT_LIMIT_MB MB; remove one.") }; return }
@@ -860,7 +867,7 @@ class ComposeViewModel(private val repo: MailRepository, private val onQueued: (
         viewModelScope.launch {
             _state.update { it.copy(savingDraft = true, error = null) }
             runCatching {
-                repo.saveDraft(hearth.android.core.api.DraftSaveRequest(uid = s.draftUid, to = MailRepository.splitAddresses(to), cc = MailRepository.splitAddresses(cc), bcc = MailRepository.splitAddresses(bcc),
+                repo.saveDraft(hearth.android.core.api.DraftSaveRequest(uid = s.draftUid, to = AddressList.addresses(to), cc = AddressList.addresses(cc), bcc = AddressList.addresses(bcc),
                     subject = subject, text = text, from = s.from, inReplyTo = inReplyTo, fromChosen = if (s.from != null) s.fromChosen else null))
             }
                 .onSuccess { r -> _state.update { it.copy(savingDraft = false, draftUid = r.uid.takeIf { u -> u > 0 } ?: it.draftUid, notice = "Saved to ${r.mailbox ?: "Drafts"}", closeAfterSave = close) } }

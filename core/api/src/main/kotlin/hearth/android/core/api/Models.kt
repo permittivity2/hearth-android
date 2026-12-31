@@ -84,6 +84,9 @@ data class MailHeader(
     val subject: String? = null,
     val date: String? = null,
     val flags: MailFlags = MailFlags(),
+    @SerialName("from_parsed") val fromParsed: NameAddress? = null,
+    @SerialName("to_list") val toList: List<NameAddress>? = null,
+    @SerialName("cc_list") val ccList: List<NameAddress>? = null,
     val size: Long? = null,
     @SerialName("has_attachments") val hasAttachments: Boolean = false,
 )
@@ -117,6 +120,11 @@ data class MailMessage(
     val to: String? = null,
     val cc: String? = null,
     @SerialName("reply_to") val replyTo: String? = null,
+    /** hearthd (being built 2026-12-31): the headers already read as {name, address}; null on an older suite (the app reads them itself). */
+    @SerialName("from_parsed") val fromParsed: NameAddress? = null,
+    @SerialName("to_list") val toList: List<NameAddress>? = null,
+    @SerialName("cc_list") val ccList: List<NameAddress>? = null,
+    @SerialName("reply_to_list") val replyToList: List<NameAddress>? = null,
     val subject: String? = null,
     val date: String? = null,
     @SerialName("message_id") val messageId: String? = null,
@@ -572,3 +580,8 @@ data class CalendarSuggestion(
 
 @Serializable
 data class CalendarSuggestions(val items: List<CalendarSuggestion> = emptyList(), val total: Long = 0)
+
+
+/** One recipient as the suite reads a header (`from_parsed`, `to_list`, `cc_list`, `reply_to_list`). */
+@Serializable
+data class NameAddress(val name: String? = null, val address: String = "")

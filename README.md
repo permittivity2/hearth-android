@@ -152,7 +152,7 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   (mail-part). An attached message opens with its From/To/Subject/Date, its text and its own parts (read by the app),
   or its source. The HTML viewer takes a `cid:` image from `parts` when the attachments list leaves it out and reads
   the whole HTML part when mail-read cut it at 1 MiB. An older suite: the fields-only Headers, no source, no parts.
-- **0.15.0**: **recipient suggestions** in To, Cc and Bcc. A dropdown under the field (one `RecipientSuggester` merges
+- **0.15.0**: **recipient suggestions** in To, Cc and Bcc (0.16.0 replaced the phone-side sources below, see 0.16.0). A dropdown under the field (one `RecipientSuggester` merges
   and ranks every source) shows name, address and a small icon for where it came from: the suite's **address book**,
   **recent** correspondents, or **this phone**. Sources: the suite's `mail-recipients` (only what was typed goes as
   `q`, 150 ms after the last key, a stale lookup cancelled, answers kept for the session); on a suite without it,
@@ -167,6 +167,29 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   the keyboard's Next key takes the first row. TalkBack reads each row (name, address, source) and "N suggestions".
   Offline the phone's sources and the Sent copy still answer. The field keeps its plain text: a pasted list works as
   before, a suggestion replaces only the entry being typed (`Name <address>, `).
+- **0.16.0** (Gardner's decision, 2026-12-31: the phone's contacts go INTO the Hearth address book). **Contacts > menu >
+  Import my phone's contacts into Hearth** (later "Update Hearth from my phone's contacts"): READ_CONTACTS is asked
+  only then; the phone's merged address book (Google, Samsung, SIM ... as Android merges them) is shown as a preview:
+  first the sentence "These contacts will be stored on your Hearth server in your address book.", the accounts with
+  their counts (each can be left out), Include photos (off by default), a search, every contact ticked with All /
+  None, each marked new / update / already in Hearth. **Nothing is uploaded before Upload is pressed.** The upload runs
+  as a WorkManager job (survives rotation and the background, resumes after a lost connection, Cancel stops it between
+  batches) with a progress bar: new cards go by `contacts-import` as vCard 3.0 in batches of 100 (a batch with a
+  refusal is sent again card by card to name the refused one), changed ones by `contacts-update`. Each card's UID is
+  `android-<sha1 of the phone's lookup key>` and the phone keeps a table of lookup key -> UID + content hash, so running
+  it again updates instead of duplicating (a card deleted in Hearth stays deleted: the import does not bring it
+  back while the phone remembers it as uploaded). The contacts earlier versions kept "On this phone only" are offered
+  once ("You have N contacts saved only on this phone. Upload them to Hearth?") with the same preview, and removed
+  from the phone once uploaded; the old promise text is gone. **Suggestions come from the server only**:
+  `mail-recipients` (its `favorite` read as starred), else contacts-list `q=` plus the app's Sent copy; offline, the
+  app's copy of the Hearth address book and of Sent. The 0.15.0 switch "Suggest from my phone's contacts" and the
+  phone-side sources are removed. **Addresses read leniently** (`AddressList`): To/Cc/Bcc and headers as Outlook,
+  Gmail, Apple Mail and Thunderbird write and paste them (`Gardner, Jeff <jeff@x.com>; Other <o@y.com>`, quoted names,
+  `<addr>`, `addr (Name)`, encoded words, duplicates, trailing separators); mail-send gets plain addresses (0.15.0
+  sent `Name <address>` and the server refused it); what is not an address is said under the field while typing and
+  Send refuses it; outbox messages refused for that reason are queued again once after the update, the person's text
+  kept; names show whole in the message details and the list (`from_parsed`/`to_list`/`cc_list`/`reply_to_list`
+  used when a suite sends them).
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

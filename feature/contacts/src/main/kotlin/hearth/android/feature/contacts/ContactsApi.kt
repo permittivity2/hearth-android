@@ -189,6 +189,8 @@ data class ContactWrite(
     val labels: List<String>? = null,
     val starred: Boolean? = null,
     val etag: String? = null,
+    /** 0.16.0: the photo as a data: URI (the phone import's update, when photos are included); null leaves it as it is. */
+    val photo: String? = null,
 )
 
 @Serializable data class ConfirmBody(val confirm: Boolean = true)
@@ -206,7 +208,8 @@ data class ImportResult(
     val added: Int = 0,
     val existed: Int = 0,
     val failed: Int = 0,
-    val book: String? = null,
+    /** `{slug, name}` on hearthd's answer (a plain string never was): kept as it comes. */
+    val book: JsonElement? = null,
 )
 
 /** The `contacts-*` abilities the app uses, the paths from the generated index. */

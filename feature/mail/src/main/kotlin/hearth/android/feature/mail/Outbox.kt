@@ -21,6 +21,7 @@ data class OutboxRun(val sent: Int = 0, val failed: Int = 0, val waiting: Int = 
 class OutboxSender(private val repo: MailRepository, private val openAttachment: (OutboxAttachment) -> UploadPart?) {
 
     suspend fun drain(): OutboxRun {
+        repair(repo.cache)
         var run = OutboxRun()
         for (item in repo.cache.outboxPending()) {
             run = when (sendOne(item)) {
@@ -37,7 +38,13 @@ class OutboxSender(private val repo: MailRepository, private val openAttachment:
     suspend fun sendOne(item: OutboxItem): Outcome {
         val now = System.currentTimeMillis()
         repo.cache.outboxSetState(item.id, OutboxEntity.SENDING, null, attemptsAdded = 1, at = now)
-        val request = SendMailRequest(to = item.to, cc = item.cc, bcc = item.bcc, subject = item.subject, text = item.text, from = item.from, inReplyTo = item.inReplyTo,
+        // 0.16.0: mail-send takes plain addresses; the row keeps what the person wrote (names included)
+        val to = AddressList.parse(item.to); val cc = AddressList.parse(item.cc); val bcc = AddressList.parse(item.bcc)
+        (to.problems + cc.problems + bcc.problems).firstOrNull()?.let { p ->
+            repo.cache.outboxSetState(item.id, OutboxEntity.FAILED, "$p. Edit the message to fix it.", at = now); return Outcome.FAILED
+        }
+        if (to.addresses.isEmpty()) { repo.cache.outboxSetState(item.id, OutboxEntity.FAILED, "No recipient. Edit the message to add one.", at = now); return Outcome.FAILED }
+        val request = SendMailRequest(to = to.addresses, cc = cc.addresses, bcc = bcc.addresses, subject = item.subject, text = item.text, from = item.from, inReplyTo = item.inReplyTo,
             // a From the person picked is kept as it is (hearthd 0.119.0); a default is said to be one, so the suite's reply identity may apply
             fromChosen = if (item.from != null) item.fromChosen else null)
         return try {
@@ -59,6 +66,20 @@ class OutboxSender(private val repo: MailRepository, private val openAttachment:
     }
 
     companion object {
+        /**
+         * 0.16.0: messages refused before because a recipient was sent as `Name <address>` (the server took bare addresses
+         * only; Gardner's outbox showed `'Jeff Gardner <jeff@...>' is not an address`) go back in the queue when every
+         * recipient now reads as an address; the person's text is kept as it was. Answers how many.
+         */
+        suspend fun repair(cache: MailCache): Int {
+            var n = 0
+            for (item in cache.outboxAll().filter { it.isFailed && (it.error ?: "").contains("is not an address") }) {
+                val all = listOf(item.to, item.cc, item.bcc).map { AddressList.parse(it) }
+                if (all.all { it.ok } && all[0].addresses.isNotEmpty()) { cache.outboxSetState(item.id, OutboxEntity.QUEUED, null, at = System.currentTimeMillis()); n++ }
+            }
+            return n
+        }
+
         /** No connection, the suite down, or too many requests: not the message's fault. */
         fun isTransient(e: Throwable): Boolean = when (e) {
             is ApiError -> e.status == 0 || e.status == 429 || e.status >= 500

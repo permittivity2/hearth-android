@@ -13,7 +13,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,11 +51,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** The icon of a suggestion's source: the address book, recent mail, this phone. */
+/** The icon of a suggestion's source: the address book or recent mail. */
 fun RecipientOrigin.icon(): ImageVector = when (this) {
     RecipientOrigin.CONTACT -> Icons.Default.Contacts
     RecipientOrigin.RECENT -> Icons.Default.History
-    RecipientOrigin.PHONE -> Icons.Default.PhoneAndroid
 }
 
 /**
@@ -75,6 +73,8 @@ fun RecipientInput(
     modifier: Modifier = Modifier,
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
+    // 0.16.0: what is not an address is said under the field as it is typed (the entry still being typed is left alone)
+    val problem = remember(value) { AddressList.problemsWhileTyping(value).firstOrNull() }
     // the field's own text and cursor; replaced when the screen's string changes from outside (a draft, a reply)
     var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     if (tfv.text != value) tfv = TextFieldValue(value, TextRange(value.length))
@@ -102,6 +102,8 @@ fun RecipientInput(
             label = { Text(field.label) },
             singleLine = true,
             trailingIcon = trailingIcon,
+            isError = problem != null,
+            supportingText = problem?.let { p -> { Text(p, modifier = Modifier.testTag("recipient-${field.tag}-problem")) } },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onNext = {
                 val first = lookup.highlighted()
@@ -138,7 +140,7 @@ fun RecipientDropdownList(d: RecipientDropdown, onPick: (RecipientSuggestion) ->
         Column {
             // read out once per answer by TalkBack: "3 suggestions"
             Text(
-                (if (n == 1) "1 suggestion" else "$n suggestions") + (if (d.offline) " (offline: this phone and recent mail only)" else ""),
+                (if (n == 1) "1 suggestion" else "$n suggestions") + (if (d.offline) " (offline: from the copy on this phone)" else ""),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).testTag("recipient-count")
                     .semantics { liveRegion = LiveRegionMode.Polite },

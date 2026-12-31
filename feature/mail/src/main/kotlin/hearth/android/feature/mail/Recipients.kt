@@ -11,14 +11,13 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * 0.15.0, recipient suggestions on the compose screen's To/Cc/Bcc. Where a suggestion came from decides its icon and its
- * place in the list: the suite's address book, the account's recent correspondents, or the phone (imported contacts or,
- * when switched on, the phone's own address book). Phone entries are found and ranked on the phone only.
+ * Recipient suggestions on the compose screen's To/Cc/Bcc (0.15.0). Where a suggestion came from decides its icon: the
+ * Hearth address book or the account's recent correspondents. 0.16.0 (Gardner): the server is the only source -- the
+ * phone's own contacts are uploaded into the Hearth address book instead of being suggested from the phone.
  */
 enum class RecipientOrigin(val words: String) {
     CONTACT("from your address book"),
     RECENT("recently written to"),
-    PHONE("from this phone"),
 }
 
 /** One address a source knows. [lastUsed] epoch millis; [timesUsed] how often the account wrote to it (0 = unknown). */
@@ -68,13 +67,16 @@ data class RecipientSuggestions(val query: String, val items: List<RecipientSugg
 
 /**
  * The one place recipient suggestions are made: asks the suite (only with what the person typed, answers kept for the
- * session) and the phone's sources side by side, drops the account's own masked addresses and aliases, merges by
- * address and ranks deterministically ([RecipientRanking]). The phone's sources never leave the phone: nothing they
- * return is passed to [server], logged or put in a request.
+ * session), drops the account's own masked addresses and aliases, merges by address and ranks deterministically
+ * ([RecipientRanking]). [local] -- the app's copy of Sent, server data kept on the phone -- is asked beside the suite
+ * while [localWhen] says so (a suite without mail-recipients) and whenever the suite cannot be asked; [offline] -- the
+ * app's copy of the address book -- only then.
  */
 class RecipientSuggester(
     private val server: ServerRecipientSource?,
-    private val device: List<DeviceRecipientSource>,
+    private val local: List<DeviceRecipientSource> = emptyList(),
+    private val localWhen: () -> Boolean = { true },
+    private val offline: List<DeviceRecipientSource> = emptyList(),
     /** Whether an address is one of the account's own that is not to be suggested (its masked addresses, aliases, catch-all domains). */
     private val isOwn: suspend () -> (String) -> Boolean = { { false } },
     private val now: () -> Long = System::currentTimeMillis,
@@ -96,9 +98,11 @@ class RecipientSuggester(
                     Result.success(server.find(q, FETCH).also { cache[key] = it })
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
             }
-            val local = device.map { s -> async { try { s.find(q, FETCH) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() } } }
+            suspend fun ask(list: List<DeviceRecipientSource>) = list.map { s -> async { try { s.find(q, FETCH) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() } } }.flatMap { it.await() }
+            val alongside = if (localWhen()) async { ask(local) } else null
             val r = remote.await()
-            val all = r.getOrDefault(emptyList()) + local.flatMap { it.await() }
+            val beside = alongside?.await() ?: if (r.isFailure) ask(local) else emptyList()
+            val all = r.getOrDefault(emptyList()) + beside + (if (r.isFailure) ask(offline) else emptyList())
             val own = runCatching { isOwn() }.getOrDefault { _: String -> false }
             RecipientSuggestions(q, RecipientRanking.rank(q, all.filterNot { own(it.address) }, now(), limit), offline = r.isFailure)
         }
@@ -140,14 +144,13 @@ object RecipientRanking {
         val address: String, val name: String, val origins: Set<RecipientOrigin>, val starred: Boolean, val times: Int, val last: Long?,
         val label: String?, val tier: Int,
     ) {
-        val phoneOnly get() = origins == setOf(RecipientOrigin.PHONE)
         /** The icon: the address book over recent over the phone. */
-        val origin get() = when { RecipientOrigin.CONTACT in origins -> RecipientOrigin.CONTACT; RecipientOrigin.RECENT in origins -> RecipientOrigin.RECENT; else -> RecipientOrigin.PHONE }
+        val origin get() = if (RecipientOrigin.CONTACT in origins) RecipientOrigin.CONTACT else RecipientOrigin.RECENT
     }
 
     /**
      * Merges by address (case-insensitive) and orders: the match (a prefix before a substring), starred first, the usage
-     * score, phone-only last, then the name and the address alphabetically -- the same input always gives the same list.
+     * score, then the name and the address alphabetically -- the same input always gives the same list.
      * A candidate that does not match [q] on the phone is kept only when its source matched it ([RecipientCandidate.matchedBySource]).
      */
     fun rank(q: String, candidates: List<RecipientCandidate>, now: Long, limit: Int = 6): List<RecipientSuggestion> {
@@ -161,11 +164,11 @@ object RecipientRanking {
         val merged = byAddress.values.map { list ->
             val cs = list.map { it.first }
             // the name: the address book's, else a recent one's, else the phone's; the longest of the best source
-            val name = listOf(RecipientOrigin.CONTACT, RecipientOrigin.RECENT, RecipientOrigin.PHONE).firstNotNullOfOrNull { o ->
+            val name = listOf(RecipientOrigin.CONTACT, RecipientOrigin.RECENT).firstNotNullOfOrNull { o ->
                 cs.filter { it.origin == o && it.name.isNotBlank() && !it.name.equals(it.address, true) }.map { it.name.trim() }.sortedWith(compareByDescending<String> { it.length }.thenBy { it }).firstOrNull()
             } ?: ""
             Merged(
-                address = cs.firstOrNull { it.origin != RecipientOrigin.PHONE }?.address ?: cs.first().address,
+                address = cs.firstOrNull { it.origin == RecipientOrigin.CONTACT }?.address ?: cs.first().address,
                 name = name, origins = cs.map { it.origin }.toSet(), starred = cs.any { it.starred },
                 times = cs.maxOf { it.timesUsed }, last = cs.mapNotNull { it.lastUsed }.maxOrNull(),
                 label = cs.firstNotNullOfOrNull { it.label?.takeIf { l -> l.isNotBlank() } }, tier = list.minOf { it.second },
@@ -175,7 +178,6 @@ object RecipientRanking {
             compareBy<Merged> { it.tier }
                 .thenByDescending { it.starred }
                 .thenByDescending { usage(it.times, it.last, now) }
-                .thenBy { it.phoneOnly }
                 .thenBy { fold(it.name.ifBlank { it.address }) }
                 .thenBy { it.address.lowercase() },
         ).take(limit).map { RecipientSuggestion(it.address, it.name, it.origin, it.starred, it.label) }
@@ -225,7 +227,7 @@ class ApiRecipientSource(private val client: HearthClient, private val index: ()
                 RecipientCandidate(
                     address = r.address, name = r.name.orEmpty(),
                     origin = if (r.source.equals("recent", true)) RecipientOrigin.RECENT else RecipientOrigin.CONTACT,
-                    starred = r.starred, timesUsed = (r.count ?: if (r.lastUsedMillis != null) 1 else 0).toInt(), lastUsed = r.lastUsedMillis,
+                    starred = r.starred || r.favorite, timesUsed = (r.count ?: if (r.lastUsedMillis != null) 1 else 0).toInt(), lastUsed = r.lastUsedMillis,
                     label = r.label, matchedBySource = true,
                 )
             }

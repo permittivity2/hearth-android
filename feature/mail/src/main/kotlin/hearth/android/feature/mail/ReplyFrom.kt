@@ -96,7 +96,12 @@ object ReplyFrom {
      * The entries of an address header, commas inside quotes or angle brackets kept: `"Smith, Ann" <ann@x.org>, bob@y.org`
      * -> two entries. An entry without an address is left out.
      */
-    fun parse(header: String?): List<AddressEntry> {
+    fun parse(header: String?): List<AddressEntry> =
+        // 0.16.0: the lenient reader -- an unquoted comma in a name (Outlook) no longer cuts the recipient in two
+        AddressList.parse(header).mailboxes.map { AddressEntry(it.shown, it.address) }
+
+    /** The reader before 0.16.0 (kept for comparison in tests). */
+    internal fun parseStrict(header: String?): List<AddressEntry> {
         if (header.isNullOrBlank()) return emptyList()
         val out = mutableListOf<AddressEntry>()
         val cur = StringBuilder()

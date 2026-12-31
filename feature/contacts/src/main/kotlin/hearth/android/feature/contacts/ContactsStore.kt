@@ -131,11 +131,13 @@ interface ContactsDao {
     @Query("DELETE FROM photos WHERE uid NOT IN (SELECT uid FROM contacts)") suspend fun prunePhotos()
 }
 
-@Database(entities = [ContactRow::class, MetaRow::class, OpRow::class, PhotoRow::class, PhoneContactRow::class], version = 2, exportSchema = false)
+@Database(entities = [ContactRow::class, MetaRow::class, OpRow::class, PhotoRow::class, PhoneContactRow::class, UploadedRow::class, UploadQueueRow::class], version = 3, exportSchema = false)
 abstract class ContactsDatabase : RoomDatabase() {
     abstract fun dao(): ContactsDao
     /** The phone's own imports: their own table and DAO, never read by the sync path. */
     abstract fun phoneDao(): PhoneContactsDao
+    /** 0.16.0: which phone contact went up as which card, and the upload waiting to go. */
+    abstract fun uploadDao(): UploadDao
 
     companion object {
         /** 0.8.0: the photos' copies and the phone's imports; the copy and its waiting changes are kept. */
@@ -145,8 +147,15 @@ abstract class ContactsDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `phone_contacts` (`key` TEXT NOT NULL, `name` TEXT NOT NULL, `json` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`key`))")
             }
         }
+        /** 0.16.0: the uploads' memory and queue; everything else kept. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `phone_uploads` (`key` TEXT NOT NULL, `uid` TEXT NOT NULL, `hash` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`key`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `upload_queue` (`key` TEXT NOT NULL, `seq` INTEGER NOT NULL, `name` TEXT NOT NULL, `uid` TEXT NOT NULL, `vcard` TEXT NOT NULL, `write` TEXT NOT NULL, `hash` TEXT NOT NULL, `update` INTEGER NOT NULL, `state` TEXT NOT NULL, `error` TEXT, PRIMARY KEY(`key`))")
+            }
+        }
         fun open(context: Context, name: String): ContactsDatabase =
-            Room.databaseBuilder(context.applicationContext, ContactsDatabase::class.java, name).addMigrations(MIGRATION_1_2).fallbackToDestructiveMigration(dropAllTables = true).build()
+            Room.databaseBuilder(context.applicationContext, ContactsDatabase::class.java, name).addMigrations(MIGRATION_1_2, MIGRATION_2_3).fallbackToDestructiveMigration(dropAllTables = true).build()
         fun inMemory(context: Context): ContactsDatabase = Room.inMemoryDatabaseBuilder(context.applicationContext, ContactsDatabase::class.java).build()
     }
 }

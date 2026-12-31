@@ -135,6 +135,8 @@ fun ContactsListScreen(
     onNew: () -> Unit,
     onTrash: () -> Unit,
     invites: (@Composable () -> Unit)? = null,
+    /** 0.16.0: the upload preview; true = the contacts an earlier version kept on this phone only. */
+    onPhoneImport: (legacy: Boolean) -> Unit = {},
 ) {
     val vm: ContactsListViewModel = viewModel(factory = viewModelFactory { initializer { ContactsListViewModel(repo) } })
     val state by vm.state.collectAsStateWithLifecycle()
@@ -145,14 +147,7 @@ fun ContactsListScreen(
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readText(context, uri)?.let { (name, text) -> vm.imported(text, name) }
     }
-    // "Import from this phone": READ_CONTACTS asked at this moment only; what is read stays on this phone
-    val scope = rememberCoroutineScope()
-    var askPhoneImport by remember { mutableStateOf(false) }
     var confirmRemovePhone by remember { mutableStateOf(false) }
-    fun readPhone() { scope.launch { vm.importedFromPhone(withContext(Dispatchers.IO) { runCatching { PhoneContactsReader.read(context.contentResolver) } }) } }
-    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) readPhone() else scope.launch { snackbar.showSnackbar("Nothing was imported: Hearth may not read this phone's contacts.") }
-    }
 
     Scaffold(
         topBar = {
@@ -163,8 +158,10 @@ fun ContactsListScreen(
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Import a vCard or CSV file") }, onClick = { menu = false; importer.launch(arrayOf("text/vcard", "text/x-vcard", "text/directory", "text/csv", "text/comma-separated-values", "application/octet-stream", "*/*")) })
-                        DropdownMenuItem(text = { Text("Import from this phone") }, onClick = { menu = false; askPhoneImport = true })
-                        if (state.phone.isNotEmpty()) DropdownMenuItem(text = { Text("Remove phone imports") }, onClick = { menu = false; confirmRemovePhone = true })
+                        DropdownMenuItem(text = { Text(if (state.everUploaded) "Update Hearth from my phone's contacts" else "Import my phone's contacts into Hearth") },
+                            onClick = { menu = false; onPhoneImport(false) }, modifier = Modifier.testTag("menu-phone-import"))
+                        if (state.phone.isNotEmpty()) DropdownMenuItem(text = { Text("Upload the contacts only on this phone") }, onClick = { menu = false; onPhoneImport(true) })
+                        if (state.phone.isNotEmpty()) DropdownMenuItem(text = { Text("Remove the contacts only on this phone") }, onClick = { menu = false; confirmRemovePhone = true })
                         DropdownMenuItem(text = { Text("Trash") }, onClick = { menu = false; onTrash() })
                     }
                 }
@@ -184,6 +181,16 @@ fun ContactsListScreen(
             }
             CacheAgeLine(fetchedAt = state.fetchedAt, refreshing = state.refreshing, failed = state.error?.takeIf { state.all.isNotEmpty() })
             PendingBanner(state.pending, onRetry = { op, force -> vm.retry(op, force) }, onDiscard = { vm.discard(it) })
+            // 0.16.0: the one-time offer for what an earlier version kept on this phone only
+            if (state.phone.isNotEmpty() && !state.legacyDismissed) Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("legacy-offer")) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(legacyOffer(state.phone.size), color = MaterialTheme.colorScheme.onTertiaryContainer)
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = { vm.dismissLegacyOffer() }) { Text("Not now") }
+                        TextButton(onClick = { onPhoneImport(true) }, modifier = Modifier.testTag("legacy-upload")) { Text("Upload") }
+                    }
+                }
+            }
             state.error?.takeIf { state.all.isEmpty() }?.let { ErrorBanner(it, onRetry = { vm.refresh() }) }
             val shown = state.shown
             when {
@@ -193,20 +200,7 @@ fun ContactsListScreen(
             }
         }
     }
-    if (askPhoneImport) AlertDialog(
-        onDismissRequest = { askPhoneImport = false },
-        title = { Text("Import from this phone") },
-        text = { Text(PHONE_ONLY_NOTICE, modifier = Modifier.testTag("phone-import-notice")) },
-        confirmButton = {
-            TextButton(onClick = {
-                askPhoneImport = false
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) readPhone()
-                else askPermission.launch(Manifest.permission.READ_CONTACTS)
-            }) { Text(if (state.phone.isEmpty()) "Import" else "Import again") }
-        },
-        dismissButton = { TextButton(onClick = { askPhoneImport = false }) { Text("Cancel") } },
-    )
-    if (confirmRemovePhone) ConfirmDialog("Remove phone imports?", "The ${state.phone.size} contacts imported from this phone go from Hearth's list. The phone's own address book is not touched.", "Remove",
+    if (confirmRemovePhone) ConfirmDialog("Remove the contacts only on this phone?", "The ${state.phone.size} contacts an earlier version kept only on this phone go from Hearth's list without being uploaded. The phone's own address book is not touched.", "Remove",
         onConfirm = { confirmRemovePhone = false; vm.removePhoneImports() }, onDismiss = { confirmRemovePhone = false }, destructive = true)
 }
 
@@ -384,7 +378,7 @@ fun ContactScreen(repo: ContactsRepository, uid: String, onBack: () -> Unit, onE
                         if (c.isPhoneOnly) {
                             Spacer(Modifier.height(8.dp))
                             PhoneOnlyChip()
-                            Text(PHONE_ONLY_NOTICE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                            Text(PHONE_ONLY_DETAIL, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
                         }
                     }

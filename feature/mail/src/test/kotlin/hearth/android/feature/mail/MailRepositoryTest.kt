@@ -63,7 +63,7 @@ class MailRepositoryTest {
         assertEquals("Re: Lunch", MailRepository.replySubject("Lunch"))
         assertEquals("RE: Lunch", MailRepository.replySubject("RE: Lunch"))
         assertEquals("Fwd: Lunch", MailRepository.forwardSubject("Lunch"))
-        assertEquals(listOf("a@x", "b@y"), MailRepository.splitAddresses("a@x, b@y;"))
+        assertEquals(listOf("a@x.org", "b@y.org"), MailRepository.splitAddresses("a@x.org, b@y.org;"))
         val m = MailMessage(uid = 1, from = "Ann <ann@example.com>", fromAddress = "ann@example.com", subject = "Lunch", date = "2026-12-24T10:40:12Z", messageId = "<a@x>", text = "Noon?\nSure.")
         val seed = ComposeSeed.reply(m)
         assertEquals("ann@example.com", seed.to)

@@ -1,6 +1,7 @@
 package hearth.android.app
 
 import hearth.android.core.api.hasMailIdentities
+import hearth.android.core.api.hasMailRecipients
 import android.app.Application
 import android.content.Context
 import android.util.Log
@@ -70,8 +71,6 @@ class AccountGraph internal constructor(
     private val userAgent: String,
     private val indexPrefs: android.content.SharedPreferences,
     onSignedOut: (String) -> Unit,
-    /** Settings' "Suggest from my phone's contacts" (0.15.0), the phone's choice. */
-    private val suggestFromPhone: () -> Boolean = { false },
 ) {
     val sessions = SessionManager(store, tokenEndpoint, baseDomain, onSignedOut)
     val session: StoredSession? get() = sessions.session
@@ -112,18 +111,16 @@ class AccountGraph internal constructor(
     val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive, account = { _address.value.takeIf { '@' in it } }, book = identityBook, prefs = mailPrefs,
         contactLookup = ::isContact, recipients = recipients)
     /**
-     * 0.15.0, the compose screen's suggestions for this account, kept while the app runs (the suite's answers cached for the
-     * session): the suite (mail-recipients, else contacts-list), the copy of Sent, the contacts imported "On this phone
-     * only" and, when switched on, the phone's own address book. The phone's are matched on the phone and never sent.
+     * The compose screen's suggestions for this account, kept while the app runs (the suite's answers cached for the
+     * session). 0.16.0 (Gardner): from the server only -- mail-recipients, else contacts-list plus the app's copy of Sent;
+     * without a connection, the app's copy of the Hearth address book and of Sent.
      */
     val recipients: hearth.android.feature.mail.RecipientSuggester by lazy {
         hearth.android.feature.mail.RecipientSuggester(
             server = hearth.android.feature.mail.ApiRecipientSource(client(), { _index.value }),
-            device = listOf(
-                hearth.android.feature.mail.SentCopyRecipients(mailCache),
-                ImportedPhoneRecipients { Pim.contacts(app, this).phone },
-                OsContactsRecipients(app, suggestFromPhone),
-            ),
+            local = listOf(hearth.android.feature.mail.SentCopyRecipients(mailCache)),
+            localWhen = { !_index.value.hasMailRecipients },
+            offline = listOf(CachedBookRecipients { Pim.contacts(app, this).store.contacts() }),
             isOwn = { MailRepository.ownAddressFilter(hearth.android.feature.mail.FromRules.of(identityBook.get(false), _address.value.takeIf { '@' in it })) },
         )
     }
@@ -249,8 +246,7 @@ class HearthGraph(private val app: Application) {
     /** The last index and account answer of each suite, kept so the app opens without a network (nothing secret in them). */
     private val indexPrefs = app.getSharedPreferences("hearth-index", Context.MODE_PRIVATE)
 
-    private fun accountOf(baseDomain: String) = AccountGraph(app, baseDomain, tokenStore, tokenEndpoint, plainHttp, userAgent, indexPrefs, ::signedOutBySuite,
-        suggestFromPhone = { settings.current.suggestPhoneContacts })
+    private fun accountOf(baseDomain: String) = AccountGraph(app, baseDomain, tokenStore, tokenEndpoint, plainHttp, userAgent, indexPrefs, ::signedOutBySuite)
 
     private val _accounts = MutableStateFlow(tokenStore.sessions().map { accountOf(it.baseDomain) })
     /** Every attached account, in the order attached. */
@@ -258,6 +254,16 @@ class HearthGraph(private val app: Application) {
     private val _active = MutableStateFlow(_accounts.value.let { all -> all.firstOrNull { it.baseDomain == tokenStore.activeBaseDomain() } ?: all.firstOrNull() })
     /** The account the tabs show; null: none attached (the onboarding). */
     val active: StateFlow<AccountGraph?> = _active.asStateFlow()
+
+    init {
+        // 0.16.0: messages the server refused for a `Name <address>` recipient go back in the queue once (OutboxSender.repair
+        // runs at the start of every outbox run); this asks for one run after the update
+        val p = app.getSharedPreferences("hearth-settings", Context.MODE_PRIVATE)
+        if (_accounts.value.isNotEmpty() && !p.getBoolean("outbox_repair_0160", false)) {
+            runCatching { jobs.runOutbox() }
+            p.edit().putBoolean("outbox_repair_0160", true).apply()
+        }
+    }
 
     val lock = AppLock(LockPolicy(settings.current.lockAfterSeconds * 1000L), enabled = { settings.current.lockEnabled && _accounts.value.isNotEmpty() })
 

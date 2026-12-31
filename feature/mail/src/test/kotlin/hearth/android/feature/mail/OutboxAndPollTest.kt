@@ -48,14 +48,14 @@ class OutboxAndPollTest {
     }
 
     @Test fun `the server's refusal marks the message failed with its sentence`() = runTest {
-        server.enqueue(json(400, """{"error": "nobody@invalid is not an address"}"""))
+        server.enqueue(json(400, """{"error": "nobody@invalid.example is not an address"}"""))
         val r = repo()
-        r.cache.outboxAdd(OutboxItem(to = listOf("nobody@invalid"), subject = "x"))
+        r.cache.outboxAdd(OutboxItem(to = listOf("nobody@invalid.example"), subject = "x"))
         val run = OutboxSender(r) { null }.drain()
         assertEquals(OutboxRun(failed = 1), run)
         assertFalse(run.shouldRetry)
         val row = r.cache.outboxAll().single()
-        assertTrue(row.isFailed); assertEquals("nobody@invalid is not an address", row.error)
+        assertTrue(row.isFailed); assertEquals("nobody@invalid.example is not an address", row.error)
     }
 
     @Test fun `no connection leaves the message queued and asks for a retry`() = runTest {

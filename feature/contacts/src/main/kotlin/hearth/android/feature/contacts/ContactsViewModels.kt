@@ -23,8 +23,12 @@ data class ContactsListState(
     val error: String? = null,
     val notice: String? = null,
     val pending: List<PendingOp> = emptyList(),
-    /** The contacts imported from this phone (on this phone only), mixed into the list. */
+    /** What an earlier version imported to keep on this phone only, mixed into the list until uploaded (0.16.0). */
     val phone: List<Contact> = emptyList(),
+    /** The one-time upload offer for [phone] was answered Not now. */
+    val legacyDismissed: Boolean = true,
+    /** Something was uploaded from this phone before: the menu says Update. */
+    val everUploaded: Boolean = false,
 ) {
     val shown: List<Contact> get() = ContactFilter.apply(all + phone, query, label, favoritesOnly)
     val narrowed: Boolean get() = query.isNotBlank() || label != null || favoritesOnly
@@ -37,12 +41,14 @@ class ContactsListViewModel(private val repo: ContactsRepository) : ViewModel() 
     init {
         viewModelScope.launch {
             val c = repo.cached()
-            _state.update { it.copy(all = c.contacts, fetchedAt = c.fetchedAt, labels = ContactFilter.labels(c.contacts), pending = repo.pending(), loading = c.fetchedAt == null, phone = repo.phoneContacts()) }
+            _state.update { it.copy(all = c.contacts, fetchedAt = c.fetchedAt, labels = ContactFilter.labels(c.contacts), pending = repo.pending(), loading = c.fetchedAt == null, phone = repo.phoneContacts(),
+                legacyDismissed = repo.uploads.legacyOfferDismissed(), everUploaded = repo.everUploaded()) }
             refresh()
         }
         // a change made on another screen (or sent by the background job): read the copy again
         viewModelScope.launch { repo.version.drop(1).collect { reread() } }
         viewModelScope.launch { repo.phone.version.drop(1).collect { val p = repo.phoneContacts(); _state.update { it.copy(phone = p) } } }
+        viewModelScope.launch { repo.uploadProgress.collect { val e = repo.everUploaded(); _state.update { it.copy(everUploaded = e) } } }
     }
 
     private suspend fun reread() {
@@ -80,15 +86,7 @@ class ContactsListViewModel(private val repo: ContactsRepository) : ViewModel() 
     }
     fun noticeShown() = _state.update { it.copy(notice = null) }
 
-    /** What the phone's address book held, read by the screen once READ_CONTACTS was granted: kept on this phone only. */
-    fun importedFromPhone(read: Result<List<Contact>>) {
-        viewModelScope.launch {
-            read.onSuccess { list ->
-                val n = repo.importFromPhone(list)
-                _state.update { it.copy(phone = repo.phoneContacts(), notice = if (n == 1) "1 contact imported, on this phone only" else "$n contacts imported, on this phone only") }
-            }.onFailure { e -> _state.update { it.copy(error = "Could not read this phone's contacts: ${e.message ?: e}") } }
-        }
-    }
+    fun dismissLegacyOffer() = viewModelScope.launch { repo.uploads.dismissLegacyOffer(); _state.update { it.copy(legacyDismissed = true) } }
 
     fun removePhoneImports() = viewModelScope.launch {
         val n = state.value.phone.size

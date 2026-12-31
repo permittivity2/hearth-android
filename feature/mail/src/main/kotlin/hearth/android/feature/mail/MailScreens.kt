@@ -563,7 +563,7 @@ fun MailRow(h: MailHeader, onClick: () -> Unit, onStar: () -> Unit, selecting: B
             Spacer(Modifier.width(4.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(MailRepository.nameOf(h.from), style = MaterialTheme.typography.bodyLarge, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    Text(h.fromParsed?.name?.takeIf { it.isNotBlank() } ?: MailRepository.nameOf(h.from), style = MaterialTheme.typography.bodyLarge, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         color = if (unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(8.dp))
                     Text(formatStamp(h.date), style = MaterialTheme.typography.labelSmall, fontWeight = if (unread) FontWeight.Bold else null, color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -842,10 +842,11 @@ private fun MessageHeader(m: MailMessage, htmlAvailable: Boolean, asText: Boolea
         if (htmlAvailable) HeaderLink(if (asText) "HTML" else "Plain text", Icons.AutoMirrored.Filled.Notes, "header-astext", onToggleText)
     }
     if (details) Column(Modifier.padding(start = 4.dp, bottom = 4.dp).testTag("header-details-box")) {
-        HeaderLine("From", m.from)
-        HeaderLine("To", m.to)
-        HeaderLine("Cc", m.cc)
-        HeaderLine("Reply-To", m.replyTo)
+        // 0.16.0: names read leniently (a comma inside a name stays in it), the suite's own reading when it gives one
+        HeaderLine("From", m.fromParsed?.let { AddressList.display(listOf(it), null) } ?: m.from?.let { AddressList.display(it) })
+        HeaderLine("To", m.to?.let { AddressList.display(m.toList, it) })
+        HeaderLine("Cc", m.cc?.let { AddressList.display(m.ccList, it) })
+        HeaderLine("Reply-To", m.replyTo?.let { AddressList.display(m.replyToList, it) })
         HeaderLine("Date", formatStampLong(m.date))
         // 0.14.0: every MIME part (hearthd 0.126.0's `parts`), so nothing in a message is out of reach
         if (onPart != null && m.parts.isNotEmpty()) PartsList(m.parts, partsBusy, onPart)

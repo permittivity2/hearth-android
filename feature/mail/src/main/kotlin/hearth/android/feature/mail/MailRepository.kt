@@ -16,6 +16,7 @@ import hearth.android.core.api.Progress
 import hearth.android.core.api.UploadPart
 import hearth.android.core.api.hasMailChanges
 import hearth.android.core.api.hasMailIdentities
+import hearth.android.core.api.hasMailRecipients
 import hearth.android.core.api.hasDrafts
 import hearth.android.core.api.DraftSaveRequest
 import hearth.android.core.api.DraftSaveResult
@@ -59,7 +60,8 @@ class MailRepository(
 ) {
     /** The suggester the compose screen asks (see [RecipientSuggester]). */
     val recipients: RecipientSuggester by lazy {
-        recipients ?: RecipientSuggester(ApiRecipientSource(client, index), listOf(SentCopyRecipients(cache)), isOwn = { ownAddressFilter(fromRules()) })
+        recipients ?: RecipientSuggester(ApiRecipientSource(client, index), listOf(SentCopyRecipients(cache)), localWhen = { !index().hasMailRecipients },
+            isOwn = { ownAddressFilter(fromRules()) })
     }
 
     private val contactAnswers = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -334,6 +336,8 @@ class MailRepository(
         /** The display name of `Ann <ann@example.com>`, else the address. */
         fun nameOf(header: String?): String {
             if (header.isNullOrBlank()) return ""
+            // 0.16.0: the lenient reader (encoded words decoded, quotes and comments off); the old cut when it finds no address
+            AddressList.parse(header).mailboxes.firstOrNull()?.let { return it.name.ifBlank { it.address } }
             val before = header.substringBefore('<').trim().trim('"')
             return before.ifEmpty { addressOf(header) ?: header }
         }
@@ -368,7 +372,12 @@ class MailRepository(
          */
         fun ownAddressFilter(rules: FromRules): (String) -> Boolean = { a -> rules.allows(a) && !a.trim().equals(rules.own, ignoreCase = true) }
 
-        fun splitAddresses(s: String): List<String> = s.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+        /**
+         * The recipients of a To/Cc/Bcc text, each as `Name <address>` or the address (0.16.0: read by [AddressList],
+         * so a name with a comma -- Outlook's `Gardner, Jeff <jeff@x.com>` -- stays one recipient). Pieces that are no
+         * address are left out here; [AddressList.parse] names them.
+         */
+        fun splitAddresses(s: String): List<String> = AddressList.parse(s).mailboxes.map { it.shown }
 
         fun plural(n: Int) = if (n == 1) "1 message" else "$n messages"
 
