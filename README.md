@@ -152,6 +152,21 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   (mail-part). An attached message opens with its From/To/Subject/Date, its text and its own parts (read by the app),
   or its source. The HTML viewer takes a `cid:` image from `parts` when the attachments list leaves it out and reads
   the whole HTML part when mail-read cut it at 1 MiB. An older suite: the fields-only Headers, no source, no parts.
+- **0.15.0**: **recipient suggestions** in To, Cc and Bcc. A dropdown under the field (one `RecipientSuggester` merges
+  and ranks every source) shows name, address and a small icon for where it came from: the suite's **address book**,
+  **recent** correspondents, or **this phone**. Sources: the suite's `mail-recipients` (only what was typed goes as
+  `q`, 150 ms after the last key, a stale lookup cancelled, answers kept for the session); on a suite without it,
+  contacts-list searched by the typed text plus the recent recipients counted from the app's copy of Sent and its
+  sent outbox; the contacts imported **On this phone only** (matched on the phone, never sent, never logged, never in
+  a query string); and, only when **Settings > Mail on this phone > Suggest from my phone's contacts** is switched on
+  (off by default; READ_CONTACTS is asked then), the phone's live address book through ContactsContract (Google,
+  Samsung, SIM merged by Android), matched on the phone too. One row per address; the order: a prefix match before a
+  match inside, starred, how often x how recently written to, phone-only last, then the name -- the same input always
+  gives the same list; accents do not matter (`jur` finds Jürgen). The account's masked addresses, aliases and
+  catch-all domains are never suggested. Tap a row, or from a hardware keyboard arrows + Enter/Tab (Escape closes);
+  the keyboard's Next key takes the first row. TalkBack reads each row (name, address, source) and "N suggestions".
+  Offline the phone's sources and the Sent copy still answer. The field keeps its plain text: a pasted list works as
+  before, a suggestion replaces only the entry being typed (`Name <address>, `).
 - **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).

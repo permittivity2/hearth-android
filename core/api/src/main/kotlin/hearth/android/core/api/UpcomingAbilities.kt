@@ -21,6 +21,8 @@ object UpcomingAbilities {
         const val DRIVE_UPLOAD_PART = "drive-upload-part"
         const val DRIVE_UPLOAD_FINISH = "drive-upload-finish"
         const val DRIVE_UPLOAD_CANCEL = "drive-upload-cancel"
+        /** hearthd (being built 2026-12-30): the address book and recent correspondents for the compose screen's suggestions. */
+        const val MAIL_RECIPIENTS = "mail-recipients"
     }
 
     object Paths {
@@ -29,6 +31,7 @@ object UpcomingAbilities {
         const val DRIVE_UPLOAD_PART = "/api/v1/drive/uploads/{id}/{n}"
         const val DRIVE_UPLOAD_FINISH = "/api/v1/drive/uploads/{id}/finish"
         const val DRIVE_UPLOAD_CANCEL = "/api/v1/drive/uploads/{id}"
+        const val MAIL_RECIPIENTS = "/api/v1/mail/recipients"
     }
 
     /** The single request the plain `drive-upload` takes (`docs/api.md`): files over it need the chunked door. */
@@ -37,6 +40,8 @@ object UpcomingAbilities {
 
 val AbilityIndex.hasMailChanges: Boolean get() = has(UpcomingAbilities.Ids.MAIL_CHANGES)
 val AbilityIndex.hasChunkedUploads: Boolean get() = hasAll(UpcomingAbilities.Ids.DRIVE_UPLOAD_START, UpcomingAbilities.Ids.DRIVE_UPLOAD_PART, UpcomingAbilities.Ids.DRIVE_UPLOAD_FINISH)
+/** 0.15.0: the suite answers recipient suggestions itself (`mail-recipients`); else the app asks contacts-list and its Sent copy. */
+val AbilityIndex.hasMailRecipients: Boolean get() = has(UpcomingAbilities.Ids.MAIL_RECIPIENTS)
 val AbilityIndex.hasSearch: Boolean get() = has(Abilities.Ids.SEARCH)
 /** Whether the suite's `mail-send` takes attachments: its record lists a `file` (or `attachments`) parameter. */
 val AbilityIndex.mailSendTakesFiles: Boolean get() = this[Abilities.Ids.MAIL_SEND]?.let { it.takes("file") || it.takes("attachments") } == true

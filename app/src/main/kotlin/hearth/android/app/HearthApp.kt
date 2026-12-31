@@ -70,6 +70,8 @@ class AccountGraph internal constructor(
     private val userAgent: String,
     private val indexPrefs: android.content.SharedPreferences,
     onSignedOut: (String) -> Unit,
+    /** Settings' "Suggest from my phone's contacts" (0.15.0), the phone's choice. */
+    private val suggestFromPhone: () -> Boolean = { false },
 ) {
     val sessions = SessionManager(store, tokenEndpoint, baseDomain, onSignedOut)
     val session: StoredSession? get() = sessions.session
@@ -108,7 +110,23 @@ class AccountGraph internal constructor(
     /** What the mail screens remember for this account on the phone (0.9.0). */
     val mailPrefs: MailPrefsStore by lazy { MailPrefsStore(app.getSharedPreferences("hearth-mail-prefs", android.content.Context.MODE_PRIVATE), baseDomain) }
     val mail: MailRepository get() = MailRepository(client(), { _index.value }, mailCache, mailLive, account = { _address.value.takeIf { '@' in it } }, book = identityBook, prefs = mailPrefs,
-        contactLookup = ::isContact)
+        contactLookup = ::isContact, recipients = recipients)
+    /**
+     * 0.15.0, the compose screen's suggestions for this account, kept while the app runs (the suite's answers cached for the
+     * session): the suite (mail-recipients, else contacts-list), the copy of Sent, the contacts imported "On this phone
+     * only" and, when switched on, the phone's own address book. The phone's are matched on the phone and never sent.
+     */
+    val recipients: hearth.android.feature.mail.RecipientSuggester by lazy {
+        hearth.android.feature.mail.RecipientSuggester(
+            server = hearth.android.feature.mail.ApiRecipientSource(client(), { _index.value }),
+            device = listOf(
+                hearth.android.feature.mail.SentCopyRecipients(mailCache),
+                ImportedPhoneRecipients { Pim.contacts(app, this).phone },
+                OsContactsRecipients(app, suggestFromPhone),
+            ),
+            isOwn = { MailRepository.ownAddressFilter(hearth.android.feature.mail.FromRules.of(identityBook.get(false), _address.value.takeIf { '@' in it })) },
+        )
+    }
     private var contactsApi: hearth.android.feature.contacts.ContactsApi? = null
     /** Remote content "from my contacts" (0.13.0): the sender's address searched in the suite's contacts (contacts-list q=). */
     private suspend fun isContact(address: String): Boolean {
@@ -231,7 +249,8 @@ class HearthGraph(private val app: Application) {
     /** The last index and account answer of each suite, kept so the app opens without a network (nothing secret in them). */
     private val indexPrefs = app.getSharedPreferences("hearth-index", Context.MODE_PRIVATE)
 
-    private fun accountOf(baseDomain: String) = AccountGraph(app, baseDomain, tokenStore, tokenEndpoint, plainHttp, userAgent, indexPrefs, ::signedOutBySuite)
+    private fun accountOf(baseDomain: String) = AccountGraph(app, baseDomain, tokenStore, tokenEndpoint, plainHttp, userAgent, indexPrefs, ::signedOutBySuite,
+        suggestFromPhone = { settings.current.suggestPhoneContacts })
 
     private val _accounts = MutableStateFlow(tokenStore.sessions().map { accountOf(it.baseDomain) })
     /** Every attached account, in the order attached. */

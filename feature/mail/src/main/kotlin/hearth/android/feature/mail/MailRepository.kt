@@ -51,7 +51,17 @@ class MailRepository(
     val prefs: MailPrefs = InMemoryMailPrefs(),
     /** 0.13.0: whether an address is in the suite's contacts (Remote content "from my contacts"); false when it cannot say. */
     private val contactLookup: suspend (String) -> Boolean = { false },
+    /**
+     * 0.15.0: the compose screen's recipient suggestions. The app hands in the account's own (it outlives a screen, so the
+     * suite's answers are kept for the session, and it carries the phone's sources); null: the suite and the Sent copy only.
+     */
+    recipients: RecipientSuggester? = null,
 ) {
+    /** The suggester the compose screen asks (see [RecipientSuggester]). */
+    val recipients: RecipientSuggester by lazy {
+        recipients ?: RecipientSuggester(ApiRecipientSource(client, index), listOf(SentCopyRecipients(cache)), isOwn = { ownAddressFilter(fromRules()) })
+    }
+
     private val contactAnswers = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     /** [contactLookup], asked once per address while this account's mail lives; a failure is "not a contact" and asked again next time. */
     suspend fun isContact(address: String): Boolean {
@@ -352,6 +362,12 @@ class MailRepository(
         }
 
         /** "a@x, b@y" -> ["a@x", "b@y"]; the API refuses what is not an address with its own words. */
+        /**
+         * What the suggestions leave out: the account's masked addresses, aliases and catch-all domains (its own plain
+         * address stays: people write to themselves).
+         */
+        fun ownAddressFilter(rules: FromRules): (String) -> Boolean = { a -> rules.allows(a) && !a.trim().equals(rules.own, ignoreCase = true) }
+
         fun splitAddresses(s: String): List<String> = s.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
 
         fun plural(n: Int) = if (n == 1) "1 message" else "$n messages"

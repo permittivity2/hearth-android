@@ -25,7 +25,14 @@ person's data beyond what they download; every screen asks the API and shows its
   (`MailCache`, `DriveCache`, `NotesCache`: Room-backed in the app, in memory in tests), view models holding one
   screen's state as a `StateFlow` (the cache first, then the suite), Compose screens, a navigation graph. Mail
   also holds `OutboxSender` (the queued messages, the server's sentence on a refusal) and `MailPoller`
-  (`mail-changes` when the index has it, else `mail-list` by UID), both pure. **feature/chat** -- `ChatRepository`
+  (`mail-changes` when the index has it, else `mail-list` by UID), both pure. **Recipient suggestions** (0.15.0,
+  `Recipients.kt`, `RecipientLookup.kt`, `RecipientFieldUi.kt`): `RecipientSuggester` asks a `ServerRecipientSource`
+  (`ApiRecipientSource`: `mail-recipients`, else contacts-list) and the `DeviceRecipientSource`s side by side, drops
+  the account's own addresses (`FromRules`), merges by address and ranks with `RecipientRanking` (pure, JVM-tested);
+  `RecipientLookup` debounces 150 ms and cancels a stale lookup; the app adds the phone's sources
+  (`ImportedPhoneRecipients`, `OsContactsRecipients` behind the Settings switch) in `AccountGraph.recipients`, which
+  lives as long as the account so the suite's answers are cached for the session. Nothing a phone source returns is
+  ever passed to the server source. **feature/chat** -- `ChatRepository`
   (a stub over the index) and a screen that says what the suite offers.
 - **app** -- `HearthGraph` (the object graph), `MainActivity` (onboarding or home by the auth state; the connect
   link from an Intent), `OnboardingScreen` (three ways in), `ConnectScreen`/`ConnectViewModel` (the sign-in steps),

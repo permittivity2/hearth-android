@@ -785,6 +785,8 @@ class ComposeViewModel(private val repo: MailRepository, private val onQueued: (
     val takesAttachments: Boolean get() = repo.sendTakesAttachments()
     val keepsDrafts: Boolean get() = repo.hasDrafts
     private val seedFrom = seed.from
+    /** 0.15.0: the To/Cc/Bcc suggestions (debounced, the stale lookup cancelled). */
+    val recipients = RecipientLookup(viewModelScope, repo.recipients)
 
     init {
         loadChoices(refresh = false)

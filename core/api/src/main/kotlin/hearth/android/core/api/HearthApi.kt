@@ -47,6 +47,10 @@ interface HearthApi {
     @POST(Abilities.Paths.MAIL_FLAG) suspend fun mailFlag(@Path("uid") uid: Long, @Body body: FlagMailRequest): FlagMailResult
     @DELETE(Abilities.Paths.MAIL_DELETE) suspend fun mailDelete(@Path("uid") uid: Long, @Query("mailbox") mailbox: String): DeleteMailResult
     /** `mail-changes` (UpcomingAbilities): what changed in the folders since the cursor; used only when the index lists it. */
+    /** 0.15.0: recipient suggestions; only what the person typed goes as `q`. */
+    @GET(UpcomingAbilities.Paths.MAIL_RECIPIENTS) suspend fun mailRecipients(@Query("q") q: String, @Query("limit") limit: Int? = null): RecipientsAnswer
+    /** contacts-list searched by `q` (the suggestions' fallback on a suite without mail-recipients). */
+    @GET(Abilities.Paths.CONTACTS_LIST) suspend fun contactsFind(@Query("q") q: String, @Query("limit") limit: Int? = null): ContactHits
     @GET(UpcomingAbilities.Paths.MAIL_CHANGES) suspend fun mailChanges(@Query("since") since: String? = null, @Query("mailboxes") mailboxes: String? = null): MailChanges
 
     // ---- search (one box over everything; `in` narrows to a source; `ai=1` is Ask, hearthd 0.120.0) ----

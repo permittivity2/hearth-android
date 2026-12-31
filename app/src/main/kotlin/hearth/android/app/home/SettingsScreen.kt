@@ -84,6 +84,12 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
     var swipeDialog by remember { mutableStateOf(false) }
     var swipeRight by remember { mutableStateOf(acct.mailPrefs.swipeRight()) }
     var swipeLeft by remember { mutableStateOf(acct.mailPrefs.swipeLeft()) }
+    // 0.15.0: the phone's own address book as recipient suggestions, asked for READ_CONTACTS only when switched on
+    var contactsRefused by remember { mutableStateOf(false) }
+    val contactsPermission = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        contactsRefused = !ok
+        graph.settings.update { it.copy(suggestPhoneContacts = ok) }
+    }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }, actions = { invites?.let { hearth.android.core.ui.InviteAction(it) } }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -127,6 +133,14 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
                 ListRow(if (sendersCount == 0) "Trusted senders: none yet" else "Trusted senders: $sendersCount",
                     subtitle = "Senders whose remote content loads (\"Always allow from\" on a mail adds one). Tap to review or remove them.",
                     modifier = Modifier.clickable(enabled = sendersCount > 0) { sendersDialog = true }.testTag("settings-trusted"))
+                SwitchRow("Suggest from my phone's contacts", checked = settings.suggestPhoneContacts && hearth.android.app.OsContactsRecipients.granted(context),
+                    subtitle = if (contactsRefused) "Android refused access to your contacts. Allow it in the phone's settings for this app, then switch this on again."
+                        else "To, Cc and Bcc also suggest addresses from this phone's address book (Google, Samsung, SIM). They are matched on this phone only and never sent to the server.",
+                    onChange = { on ->
+                        if (!on) { contactsRefused = false; graph.settings.update { it.copy(suggestPhoneContacts = false) } }
+                        else if (hearth.android.app.OsContactsRecipients.granted(context)) { contactsRefused = false; graph.settings.update { it.copy(suggestPhoneContacts = true) } }
+                        else contactsPermission.launch(android.Manifest.permission.READ_CONTACTS)
+                    }, tag = "settings-suggest-phone")
                 Box { ListRow("Show messages as: ${showAs.label}", subtitle = "HTML as the sender made it, or its plain text. Each message has a switch too.",
                         modifier = Modifier.clickable { showAsMenu = true }.testTag("settings-showas"))
                     DropdownMenu(expanded = showAsMenu, onDismissRequest = { showAsMenu = false }) {
@@ -212,8 +226,8 @@ fun AboutScreen(graph: HearthGraph, acct: AccountGraph, onBack: () -> Unit) {
 
 /** A row with a switch at its end. */
 @Composable
-fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null, enabled: Boolean = true) {
-    Column {
+fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null, enabled: Boolean = true, tag: String? = null) {
+    Column(if (tag != null) Modifier.testTag(tag) else Modifier) {
         Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)

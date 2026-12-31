@@ -16,6 +16,8 @@ data class Settings(
     val lockAfterSeconds: Int = 300,
     /** Dark, Light, or whatever the phone is set to (the default). */
     val theme: ThemeChoice = ThemeChoice.SYSTEM,
+    /** 0.15.0: the compose screen also suggests from the phone's own address book (READ_CONTACTS, asked when switched on). Off by default. */
+    val suggestPhoneContacts: Boolean = false,
 ) {
     companion object {
         val POLL_CHOICES = listOf(0, 15, 30, 60, 180)
@@ -49,11 +51,12 @@ class AppSettings(private val prefs: SharedPreferences) {
         lockEnabled = prefs.getBoolean(LOCK, true),
         lockAfterSeconds = prefs.getInt(LOCK_AFTER, 300),
         theme = ThemeChoice.of(prefs.getString(THEME, null)),
+        suggestPhoneContacts = prefs.getBoolean(SUGGEST_PHONE, false),
     )
 
     fun update(change: (Settings) -> Settings) {
         val s = change(_state.value)
-        prefs.edit().putInt(POLL, s.pollMinutes).putBoolean(NOTIFY, s.notifyNewMail).putBoolean(LOCK, s.lockEnabled).putInt(LOCK_AFTER, s.lockAfterSeconds).putString(THEME, s.theme.key).apply()
+        prefs.edit().putInt(POLL, s.pollMinutes).putBoolean(NOTIFY, s.notifyNewMail).putBoolean(LOCK, s.lockEnabled).putInt(LOCK_AFTER, s.lockAfterSeconds).putString(THEME, s.theme.key).putBoolean(SUGGEST_PHONE, s.suggestPhoneContacts).apply()
         _state.value = s
     }
 
@@ -63,5 +66,6 @@ class AppSettings(private val prefs: SharedPreferences) {
         const val LOCK = "lock_enabled"
         const val LOCK_AFTER = "lock_after_seconds"
         const val THEME = "theme"
+        const val SUGGEST_PHONE = "suggest_phone_contacts"
     }
 }

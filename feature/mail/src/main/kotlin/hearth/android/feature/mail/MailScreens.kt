@@ -970,11 +970,13 @@ fun ComposeScreen(
             state.error?.let { ErrorBanner(it) }
             Column(Modifier.padding(horizontal = 16.dp)) {
                 FromRow(state.from, onClick = { picking = true; vm.loadChoices(refresh = true) })
-                OutlinedTextField(value = to, onValueChange = { to = it }, label = { Text("To") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    trailingIcon = { if (!showCc) TextButton(onClick = { showCc = true }) { Text("Cc/Bcc") } })
+                // 0.15.0: each address field suggests from the address book, recent mail and (on the phone only) the phone's contacts
+                val dropdown by vm.recipients.state.collectAsStateWithLifecycle()
+                RecipientInput(RecipientField.TO, to, { to = it }, vm.recipients, dropdown,
+                    trailingIcon = if (!showCc) ({ TextButton(onClick = { showCc = true }) { Text("Cc/Bcc") } }) else null)
                 if (showCc) {
-                    OutlinedTextField(value = cc, onValueChange = { cc = it }, label = { Text("Cc") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = bcc, onValueChange = { bcc = it }, label = { Text("Bcc") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    RecipientInput(RecipientField.CC, cc, { cc = it }, vm.recipients, dropdown)
+                    RecipientInput(RecipientField.BCC, bcc, { bcc = it }, vm.recipients, dropdown)
                 }
                 OutlinedTextField(value = subject, onValueChange = { subject = it }, label = { Text("Subject") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth().height(320.dp))
