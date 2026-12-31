@@ -66,6 +66,9 @@ interface ChatMarks {
     fun notified(realm: String): Long
     fun setNotified(realm: String, seq: Long)
     var notify: Boolean
+    /** Devices of this phone "Forget chat" or a wipe could not yet remove on the relay: retried until it confirms. */
+    fun pendingRemovals(realm: String): Set<String>
+    fun setPendingRemovals(realm: String, ids: Set<String>)
 }
 
 class PrefsChatMarks(private val p: android.content.SharedPreferences) : ChatMarks {
@@ -78,6 +81,8 @@ class PrefsChatMarks(private val p: android.content.SharedPreferences) : ChatMar
     override var notify: Boolean
         get() = p.getBoolean("notify", false)
         set(v) { p.edit().putBoolean("notify", v).apply() }
+    override fun pendingRemovals(realm: String): Set<String> = p.getStringSet("$realm|pending-removal", emptySet())?.toSet() ?: emptySet()
+    override fun setPendingRemovals(realm: String, ids: Set<String>) { p.edit().apply { if (ids.isEmpty()) remove("$realm|pending-removal") else putStringSet("$realm|pending-removal", ids) }.commit() }
 
     companion object { const val FILE = "hearth-chat-marks" }
 }
@@ -100,5 +105,26 @@ class BackgroundCheck(private val marks: ChatMarks) {
         if (top <= marks.notified(realm)) return false
         marks.setNotified(realm, top)
         return true
+    }
+}
+
+/**
+ * "Forget chat on this phone" and erase-after-N must not leave a registered device behind (peers would keep encrypting
+ * to it, the person's device list would show a ghost). The device id goes into [ChatMarks.pendingRemovals] BEFORE the
+ * local store is erased; [retry] sends `DELETE /chat/devices/{id}` for each, at every start, when the network comes back
+ * and in the background check, until the relay confirms -- a 2xx, or 404 (no such device: already gone). Anything else
+ * (offline, 5xx, a 401 before the token is refreshed) keeps it for the next time.
+ */
+object PendingRemovals {
+    fun add(marks: ChatMarks, realm: String, id: String) { marks.setPendingRemovals(realm, marks.pendingRemovals(realm) + id) }
+
+    /** Answers the ids still waiting. */
+    suspend fun retry(marks: ChatMarks, realm: String, api: ChatTransport): Set<String> {
+        val left = marks.pendingRemovals(realm).toMutableSet()
+        for (id in left.toList()) {
+            val done = try { api.call("DELETE", "/devices/" + ChatEngine.enc(id)); true } catch (e: hearth.android.core.api.ApiError) { e.status == 404 || e.status == 410 } catch (e: Exception) { false }
+            if (done) { left.remove(id); marks.setPendingRemovals(realm, left.toSet()) }
+        }
+        return left
     }
 }

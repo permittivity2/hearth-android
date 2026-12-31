@@ -15,7 +15,7 @@ enum class PasscodeType { PIN, PASSPHRASE, ANIMALS }
 data class Rules(val minPin: Int, val minPassphrase: Int, val minAnimals: Int, val maxAnimals: Int, val freeAttempts: Int = 4, val minWipeAfter: Int = 3) {
     companion object {
         /** The phones' rules as hearth-chat-core 0.1.0 states them; the app reads the core's own at run time. */
-        val PHONE = Rules(minPin = 6, minPassphrase = 12, minAnimals = 7, maxAnimals = 10)
+        val PHONE = Rules(minPin = 6, minPassphrase = 12, minAnimals = 7, maxAnimals = 10, minWipeAfter = 5)
     }
 }
 
@@ -64,6 +64,14 @@ object Passcodes {
         for (i in n - 1 downTo 1) { val j = random.nextInt(i + 1); val t = a[i]; a[i] = a[j]; a[j] = t }
         return a
     }
+
+    /** "3 of 7 to 10 chosen": what the grid says (and TalkBack reads) about the picks while they are hidden. */
+    fun countWords(n: Int, min: Int, max: Int): String = if (n == 0) "No animals chosen yet" else "$n of $min to $max chosen"
+
+    /** The line above the grid: the count, or -- only with "Show my picks" -- the picks in order. */
+    fun picksLine(picks: List<String>, show: Boolean, min: Int, max: Int): String =
+        if (show && picks.isNotEmpty()) countWords(picks.size, min, max) + ": " + picks.mapIndexed { i, a -> "${i + 1}. ${animalLabel(a)}" }.joinToString("   ")
+        else countWords(picks.size, min, max)
 
     /** "30 s", "5 min", "1 h": the wait after wrong passcodes. */
     fun duration(ms: Long): String {

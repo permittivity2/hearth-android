@@ -109,6 +109,9 @@ class MainActivity : FragmentActivity() {
     /** A notification was tapped: its account comes to the screen (a 0.3.x notification names none: the active one), then the message. */
     private fun takeOpen(intent: Intent?) {
         val graph = HearthApp.graph(this)
+        // MainActivity is exported: a notification's actions count only with this install's token (IntentToken)
+        if (intent?.action in setOf(ACTION_OPEN_CHAT, ACTION_OPEN_ACCOUNT, ACTION_OPEN_MESSAGE) &&
+            !IntentToken.matches(intent?.getStringExtra(IntentToken.EXTRA), graph.intentToken)) return
         if (intent?.action == ACTION_OPEN_CHAT) {
             intent.getStringExtra(EXTRA_OPEN_ACCOUNT)?.takeIf { graph.account(it) != null }?.let { graph.switchTo(it); graph.chatNotifier.cancel(it) }
             pendingChat.value = true

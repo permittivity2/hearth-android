@@ -17,6 +17,9 @@ class MemMarks : ChatMarks {
     override fun notified(realm: String) = notifiedMap[realm] ?: 0L
     override fun setNotified(realm: String, seq: Long) { notifiedMap[realm] = seq }
     override var notify: Boolean = true
+    val pending = HashMap<String, Set<String>>()
+    override fun pendingRemovals(realm: String) = pending[realm] ?: emptySet()
+    override fun setPendingRemovals(realm: String, ids: Set<String>) { pending[realm] = ids }
 }
 
 /** A relay that answers from a script and records every call. */

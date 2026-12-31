@@ -52,7 +52,8 @@ interface LiveHost {
 }
 
 /**
- * The live connection (docs/chat.md "The live connection"): the WebSocket at `wss://chat.<bd>/api/live`, else the long
+ * The live connection (docs/chat.md "The live connection"): the WebSocket at `wss://chat.<bd>/api/live?since=<cursor>` (the device in the
+ * `X-Hearth-Device` header, never in the URL), else the long
  * poll (`chat-wait` through the API), resumed from the device's cursor every time. The rule for dropped connections is
  * the web client's (hearth: contrib/chat-web/README.md "Dropped connections"), line for line:
  *  - WATCHDOG: the server sends a frame at least every 25 s; NO frame of any kind for 60 s = the socket is dead (a
@@ -173,7 +174,8 @@ class LiveConnection(
         mode = "ws"
         val s = Sock()
         ws = s
-        val u = url + (if ('?' in url) "&" else "?") + "since=" + enc(host.cursor()) + "&device=" + enc(host.device() ?: "")
+        // the device goes in the X-Hearth-Device header only (a query string lands in the web server's access log)
+        val u = url + (if ('?' in url) "&" else "?") + "since=" + enc(host.cursor())
         val listener = object : LiveListener {
             override fun onOpen(): Unit = synchronized(lock) {
                 if (s.killed) return

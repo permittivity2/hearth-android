@@ -31,13 +31,13 @@ class FakeClock : LiveClock {
 }
 
 class FakeSockets : LiveSocketFactory {
-    class S(val url: String, val l: LiveListener) : LiveSocket {
+    class S(val url: String, val l: LiveListener, val device: String? = null) : LiveSocket {
         val sent = mutableListOf<String>(); var closedWith: Int? = null
         override fun send(text: String) = sent.add(text)
         override fun close(code: Int) { closedWith = code }
     }
     val opened = mutableListOf<S>()
-    override fun open(url: String, device: String?, l: LiveListener): LiveSocket = S(url, l).also { opened.add(it) }
+    override fun open(url: String, device: String?, l: LiveListener): LiveSocket = S(url, l, device).also { opened.add(it) }
     val last get() = opened.last()
 }
 
@@ -65,7 +65,8 @@ class LiveTest {
         val r = Rig(this)
         r.live.start()
         assertEquals(1, r.host.syncs)
-        assertEquals("wss://chat.example.com/api/live?since=c1.4&device=dev1", r.sockets.last.url)
+        assertEquals("the device is never in the URL (access logs)", "wss://chat.example.com/api/live?since=c1.4", r.sockets.last.url)
+        assertEquals("dev1", r.sockets.last.device)
         r.sockets.last.l.onOpen()
         assertEquals("live", r.live.state)
         r.host.hook!!("c1.9")

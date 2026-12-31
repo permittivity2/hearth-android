@@ -19,7 +19,7 @@ import hearth.android.feature.mail.NewMessage
  * One notification per new message, grouped under a summary; tapping one opens the message in the app
  * (MainActivity with [MainActivity.EXTRA_OPEN_ACCOUNT], [MainActivity.EXTRA_OPEN_MAILBOX] and [MainActivity.EXTRA_OPEN_UID]).
  */
-class MailNotifier(private val context: Context) {
+class MailNotifier(private val context: Context, private val token: String = "") {
     private val manager = NotificationManagerCompat.from(context)
 
     init {
@@ -43,6 +43,7 @@ class MailNotifier(private val context: Context) {
                 action = MainActivity.ACTION_OPEN_MESSAGE
                 putExtra(MainActivity.EXTRA_OPEN_ACCOUNT, baseDomain)
                 putExtra(MainActivity.EXTRA_OPEN_MAILBOX, m.mailbox); putExtra(MainActivity.EXTRA_OPEN_UID, m.header.uid)
+                putExtra(hearth.android.app.IntentToken.EXTRA, token)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
             val id = idOf(baseDomain, m.mailbox, m.header.uid)
@@ -60,6 +61,7 @@ class MailNotifier(private val context: Context) {
         val openAccount = Intent(context, MainActivity::class.java).apply {
             action = MainActivity.ACTION_OPEN_ACCOUNT
             putExtra(MainActivity.EXTRA_OPEN_ACCOUNT, baseDomain)
+            putExtra(hearth.android.app.IntentToken.EXTRA, token)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val summary = NotificationCompat.Builder(context, CHANNEL)

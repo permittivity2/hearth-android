@@ -18,13 +18,14 @@ import hearth.android.app.HearthApp
 import hearth.android.app.MainActivity
 import hearth.android.feature.chat.BackgroundCheck
 import hearth.android.feature.chat.HttpChatTransport
+import hearth.android.feature.chat.PendingRemovals
 
 /**
  * Chat's one notification: "New message" -- no sender, no text, no conversation, no count -- on its own channel
  * `chat`, hidden from the lock screen (VISIBILITY_SECRET on the channel and on the notification). Tapping it opens
  * the app on the Chat tab, where the lock asks for the passcode as usual.
  */
-class ChatNotifier(private val context: Context) {
+class ChatNotifier(private val context: Context, private val token: String = "") {
     private val manager = NotificationManagerCompat.from(context)
 
     init {
@@ -44,6 +45,7 @@ class ChatNotifier(private val context: Context) {
         val open = Intent(context, MainActivity::class.java).apply {
             action = MainActivity.ACTION_OPEN_CHAT
             putExtra(MainActivity.EXTRA_OPEN_ACCOUNT, baseDomain)
+            putExtra(hearth.android.app.IntentToken.EXTRA, token)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val n = NotificationCompat.Builder(context, CHANNEL)
@@ -77,9 +79,11 @@ class ChatPollWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (!graph.chatMarks.notify) return Result.success()
         var failed = false
         for (a in graph.accounts.value) {
-            if (!a.sessions.isSignedIn) continue
-            if (a.chatIfStarted?.isOpen == true) continue
+            if (!a.sessions.isSignedIn || !a.tokensSafe) continue
             val transport = HttpChatTransport(a.client().http, "https://api.${a.baseDomain}/api/v1/chat")
+            // device removals still owed to the relay (a forget or a wipe while it could not be reached)
+            if (graph.chatMarks.pendingRemovals(a.baseDomain).isNotEmpty()) runCatching { PendingRemovals.retry(graph.chatMarks, a.baseDomain, transport) }
+            if (a.chatIfStarted?.isOpen == true) continue
             runCatching { BackgroundCheck(graph.chatMarks).check(a.baseDomain, transport) }
                 .onSuccess { if (it) graph.chatNotifier.newMessage(a.baseDomain) }
                 .onFailure { failed = true }

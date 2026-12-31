@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -145,13 +146,15 @@ fun AnimalGrid(picks: MutableList<String>, max: Int, legend: String, modifier: M
         else if (wasHidden) { order = Passcodes.shuffle(CoreFacts.animals.size); wasHidden = false }
     }
     var said by remember { mutableStateOf("") }
+    // like a masked PIN: only the count shows, unless the person asks to see the picks ("Show my picks", off)
+    var show by remember { mutableStateOf(false) }
+    val min = CoreFacts.rules.minAnimals
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(legend, style = MaterialTheme.typography.bodyMedium)
-        // the picks so far, in order
-        Text(
-            if (picks.isEmpty()) "No animals picked yet" else picks.mapIndexed { i, a -> "${i + 1}. ${animalLabel(a)}" }.joinToString("   "),
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("animal-picks").semantics { contentDescription = if (picks.isEmpty()) "No animals picked yet" else "Your animals, in order: " + picks.joinToString(", ") { animalLabel(it) } },
-        )
+        Text(Passcodes.picksLine(picks, show && focused, min, max), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("animal-picks"))
+        Row(Modifier.clickable { show = !show }.testTag("show-picks"), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = show, onCheckedChange = { show = it }); Text("Show my picks")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { if (picks.isNotEmpty()) { picks.removeAt(picks.lastIndex); said = "Removed the last animal" } }, enabled = picks.isNotEmpty()) { Text("Undo last") }
             TextButton(onClick = { picks.clear(); said = "Cleared" }, enabled = picks.isNotEmpty()) { Text("Clear") }
@@ -176,20 +179,22 @@ fun AnimalGrid(picks: MutableList<String>, max: Int, legend: String, modifier: M
                                     .border(BorderStroke(if (taken) 3.dp else 1.dp, if (taken) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(8.dp))
                                     .clickable(enabled = enabled, role = Role.Button) {
                                         picks.add(name)
-                                        said = "${animalLabel(name)}, ${picks.size} of ${CoreFacts.rules.minAnimals} to $max"
+                                        said = if (show) "${animalLabel(name)}, ${Passcodes.countWords(picks.size, min, max)}" else Passcodes.countWords(picks.size, min, max)
                                     }
                                     .padding(4.dp)
                                     .testTag("animal-$name")
                                     .semantics(mergeDescendants = true) {
                                         contentDescription = animalLabel(name)
-                                        if (taken) stateDescription = "picked, number ${picks.indexOf(name) + 1}"
+                                        // TalkBack names a pick (and its place) only while "Show my picks" is on
+                                        if (taken && show) stateDescription = "picked, number ${picks.indexOf(name) + 1}"
                                     },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Box(contentAlignment = Alignment.TopEnd) {
                                     AnimalPicture(name, size = minOf(tile - 8.dp, 64.dp), modifier = if (taken) Modifier.blur(0.dp) else Modifier)
-                                    if (taken) Text("${picks.indexOf(name) + 1}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50)).padding(horizontal = 6.dp))
+                                    // a plain mark on a picked tile; its place in the order only with "Show my picks"
+                                    if (taken) Text(if (show) "${picks.indexOf(name) + 1}" else "✓", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50)).padding(horizontal = 6.dp).clearAndSetSemantics {})
                                 }
                                 Text(animalLabel(name), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, maxLines = 2,
                                     color = if (enabled || taken) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -355,6 +360,7 @@ fun SetupScreen(session: ChatSession, existing: Boolean) {
             CheckRow(ack, { ack = it }, "I understand", "ack-forget")
         }
         OutlinedTextField(label, { label = it.take(60) }, label = { Text("Name of this phone (the people you chat with see it as one of your devices)") }, singleLine = true,
+            supportingText = { Text("The realm and everyone you chat with see this name. For example: ${session.modelHint.ifBlank { "My phone" }}") },
             modifier = Modifier.fillMaxWidth().testTag("device-label"))
         Button(enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("setup-go"), onClick = {
             error = null
@@ -439,7 +445,7 @@ fun LockScreen(session: ChatSession, info: ChatInfo) {
 @Composable
 fun EraseDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Erase chat on this phone?") },
-        text = { Text("Every message stored here is deleted and this phone stops being one of your chat devices. This cannot be undone.") },
+        text = { Text("Every message stored here is deleted, at once and for good. This phone is also removed from your chat devices on the realm; if the realm cannot be reached now, the app keeps trying each time it starts or the network comes back, until the realm confirms.") },
         confirmButton = { TextButton(onClick = onConfirm, modifier = Modifier.testTag("erase-confirm")) { Text("Erase", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }

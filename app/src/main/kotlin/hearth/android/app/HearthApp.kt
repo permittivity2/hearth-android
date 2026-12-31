@@ -141,9 +141,12 @@ class AccountGraph internal constructor(
      * first time the Chat tab or the background check asks; [chatIfStarted] does not make it.
      */
     private var chatRef: ChatSession? = null
+    /** Chat runs only with the tokens kept encrypted (a plain-preferences token could replace the chat identity). */
+    val tokensSafe: Boolean = store is EncryptedTokenStore
     val chat: ChatSession get() = synchronized(this) {
         chatRef ?: ChatSession(app, baseDomain, addressOf = { _address.value.takeIf { '@' in it } }, http = { client().http },
-            marks = PrefsChatMarks(app.getSharedPreferences(PrefsChatMarks.FILE, android.content.Context.MODE_PRIVATE))).also { chatRef = it }
+            marks = PrefsChatMarks(app.getSharedPreferences(PrefsChatMarks.FILE, android.content.Context.MODE_PRIVATE)),
+            tokensEncrypted = { tokensSafe }).also { chatRef = it }
     }
     val chatIfStarted: ChatSession? get() = chatRef
 
@@ -262,9 +265,11 @@ class HearthGraph(private val app: Application) {
     val settings = AppSettings(app.getSharedPreferences("hearth-settings", Context.MODE_PRIVATE))
     /** Each account's tab order (0.8.0), kept on this phone. */
     val tabOrders = hearth.android.app.home.TabOrderStore(app.getSharedPreferences("hearth-tabs", Context.MODE_PRIVATE))
-    val notifier = MailNotifier(app)
+    /** The token the app's own notification intents carry (IntentToken). */
+    val intentToken: String = IntentToken.of(app.getSharedPreferences("hearth-settings", Context.MODE_PRIVATE))
+    val notifier = MailNotifier(app, intentToken)
     /** Chat's notification switch and its one content-free notification (0.17.0). */
-    val chatNotifier = hearth.android.app.work.ChatNotifier(app)
+    val chatNotifier = hearth.android.app.work.ChatNotifier(app, intentToken)
     val chatMarks = PrefsChatMarks(app.getSharedPreferences(PrefsChatMarks.FILE, Context.MODE_PRIVATE))
     val chatNotify = object : hearth.android.feature.chat.ChatNotifySetting {
         override val on: Boolean get() = chatMarks.notify

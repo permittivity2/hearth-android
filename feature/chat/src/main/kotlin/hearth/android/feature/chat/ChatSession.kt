@@ -31,6 +31,10 @@ sealed class ChatPhase {
     /** The account's address is not known yet (the app asks the suite first). */
     data object NoAddress : ChatPhase()
     data class Failed(val message: String) : ChatPhase()
+    /** The store is here but this phone's secure key for it is gone: nothing can open it; the person may set chat up again. */
+    data object KeyGone : ChatPhase()
+    /** Chat cannot run on this phone at all (the sign-in tokens could not be kept encrypted). */
+    data class Blocked(val message: String) : ChatPhase()
 }
 
 /**
@@ -49,6 +53,8 @@ class ChatSession(
     private val apiBase: String = "https://api.$realm/api/v1/chat",
     private val liveUrl: String = "wss://chat.$realm/api/live",
     private val storeFactory: ((String, KeystoreSecret) -> ChatStore)? = null,
+    /** False when the app keeps the sign-in tokens in plain preferences (its Keystore refused): chat then refuses to run. */
+    private val tokensEncrypted: () -> Boolean = { true },
 ) {
     private val app = context.applicationContext
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -72,13 +78,18 @@ class ChatSession(
     /** Open and unlocked right now: the background check leaves it to the live connection. */
     val isOpen: Boolean get() = _phase.value == ChatPhase.Ready
 
-    val defaultLabel: String = listOf(Build.MANUFACTURER, Build.MODEL).filter { !it.isNullOrBlank() }.joinToString(" ").ifBlank { "Android phone" }.take(60)
+    /** The name the relay and every peer see for this device: neutral unless the person types another (the model is a hint only). */
+    val defaultLabel: String = DEFAULT_LABEL
+    val modelHint: String = listOf(Build.MANUFACTURER, Build.MODEL).filter { !it.isNullOrBlank() }.joinToString(" ").take(60)
 
     private fun build(): ChatEngine? {
         engineRef?.let { return it }
         val address = addressOf()?.takeIf { '@' in it } ?: return null
-        val s = KeystoreSecret(ChatFiles.keyAlias(realm, address))
-        val path = ChatFiles.store(app, realm, address).path
+        val s = ChatFiles.secret(app, realm, address)
+        val storeFile = ChatFiles.store(app, realm, address)
+        // a marker left from a store that is gone (an erase that stopped half way) must not block a new setup
+        if (!storeFile.exists()) runCatching { ChatFiles.keyMarker(app, realm, address).takeIf { it.exists() && s.isGone() }?.delete() }
+        val path = storeFile.path
         val store = storeFactory?.invoke(path, s) ?: ChatStore.open(path, s, AndroidBootId(app))
         val transport = HttpChatTransport(http(), apiBase)
         val e = ChatEngine(store, transport, address, defaultLabel, realm, marks, emit = ::onSignal)
@@ -109,15 +120,22 @@ class ChatSession(
     fun start() { scope.launch { gate.withLock { arriveInner() } } }
 
     private suspend fun arriveInner() {
+        if (!tokensEncrypted()) { _phase.value = ChatPhase.Blocked(TOKENS_PLAIN); return }
         val e = build() ?: run { _phase.value = ChatPhase.NoAddress; return }
+        retryRemovals(e)
         try {
             val info = e.info()
             if (!info.exists) {
-                // asked before the screen shows, so the warning about another device is there from the start
-                val existing = runCatching { e.existingIdentity() }.getOrDefault(false)
-                _phase.value = ChatPhase.Setup(existing)
+                // asked before the screen shows, so the warning about another device is there from the start; only a
+                // 404 means "none": any other failure blocks the setup (a new identity would replace the account's)
+                _phase.value = when (IdentityCheck.of { e.existingIdentity() }) {
+                    IdentityCheck.EXISTS -> ChatPhase.Setup(true)
+                    IdentityCheck.NONE -> ChatPhase.Setup(false)
+                    IdentityCheck.UNKNOWN -> ChatPhase.Failed(IdentityCheck.WORDS)
+                }
                 return
             }
+            if (secret?.isGone() == true) { _phase.value = ChatPhase.KeyGone; return }
             if (!info.unlocked) {
                 val st = info.status
                 if (st != null && st.resumable && !info.manualLock) {
@@ -181,6 +199,7 @@ class ChatSession(
             e.unlock(passcode)
         } catch (x: ChatException) {
             if (x is ChatException.Wiped) { rebuild(); throw x }
+            if (x is ChatException.Platform && x.reason.contains(KeystoreSecret.KEY_GONE)) { _phase.value = ChatPhase.KeyGone; throw x }
             _phase.value = ChatPhase.Locked(e.info())
             throw x
         }
@@ -196,16 +215,29 @@ class ChatSession(
     }
 
     /** "Forget chat on this phone" (or "Forgot your passcode?"): the device leaves the account, the store and its key go. */
-    suspend fun forget() {
+    suspend fun forget(): Boolean {
+        var removed = false
         gate.withLock {
             liveConn?.stop(); liveConn = null
-            engineRef?.let { runCatching { it.forget() }; it.close() }
+            engineRef?.let { e -> removed = runCatching { e.forget() }.getOrDefault(false); e.close() }
             engineRef = null
-            (secret ?: addressOf()?.let { KeystoreSecret(ChatFiles.keyAlias(realm, it)) })?.delete()
+            (secret ?: addressOf()?.let { ChatFiles.secret(app, realm, it) })?.delete()
             secret = null
             runCatching { addressOf()?.let { ChatFiles.store(app, realm, it).delete() } }
+            flash.value = if (removed) "Chat on this phone was erased, and the phone was removed from your chat devices on $realm."
+                else "Chat on this phone was erased. $realm could not be reached to remove this phone from your chat devices: the app tries again each time it starts or the network comes back."
             arriveInner()
         }
+        return removed
+    }
+
+    /** Device removals still owed to the relay (a forget or a wipe while it could not be reached): sent now. */
+    private suspend fun retryRemovals(e: ChatEngine?) {
+        if (marks.pendingRemovals(realm).isEmpty()) return
+        val api = e?.api ?: HttpChatTransport(http(), apiBase)
+        val left = runCatching { PendingRemovals.retry(marks, realm, api) }.getOrNull()
+        // the "could not be reached" sentence is replaced once the relay confirmed
+        if (left != null && left.isEmpty() && flash.value?.contains("could not be reached") == true) flash.value = "This phone is now removed from your chat devices on $realm."
     }
 
     // ---- the app's lifecycle ---------------------------------------------------------------------------------------------
@@ -240,11 +272,28 @@ class ChatSession(
     }
 
     /** The network came back (ConnectivityManager): catch up and reopen the live connection at once. */
-    fun onNetwork() { if (_phase.value == ChatPhase.Ready) liveConn?.wake() }
+    fun onNetwork() {
+        if (_phase.value == ChatPhase.Ready) liveConn?.wake()
+        if (marks.pendingRemovals(realm).isNotEmpty()) scope.launch { retryRemovals(engineRef) }
+    }
 
     /** The account was detached or signed out: everything stops (the store stays on the phone for a sign-in again). */
     fun close() {
         liveConn?.stop(); liveConn = null
         engineRef?.close(); engineRef = null
+    }
+
+    companion object {
+        const val DEFAULT_LABEL = "Android phone"
+        const val TOKENS_PLAIN = "Chat is off on this phone: its secure storage (the Android Keystore) refused to keep the sign-in tokens encrypted, so they are kept in plain storage. With such tokens anyone who copies the app's data could replace your chat identity. Chat needs a phone whose Keystore works."
+    }
+}
+
+/** Is there a chat identity on the account already? Only a 404 says no; anything else is not known. */
+enum class IdentityCheck {
+    EXISTS, NONE, UNKNOWN;
+    companion object {
+        const val WORDS = "Could not check whether chat is already set up on this account: try again. (Setting chat up without knowing could replace the chat of your other devices.)"
+        suspend fun of(ask: suspend () -> Boolean): IdentityCheck = try { if (ask()) EXISTS else NONE } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { UNKNOWN }
     }
 }

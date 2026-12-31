@@ -4,6 +4,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -141,6 +142,6 @@ class ChatUiFlowTest {
         compose.onNodeWithTag("animal-water-buffalo").performClick()
         compose.onNodeWithTag("animal-black-bear").performClick()
         assertEquals(listOf("water-buffalo", "black-bear"), picks.toList())
-        compose.onNodeWithText("1. Water buffalo", substring = true).assertExists()
+        compose.onNodeWithTag("animal-picks").assertTextContains("2 of", substring = true)   // the count only (the review: no picks in clear)
     }
 }

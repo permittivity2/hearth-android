@@ -198,13 +198,22 @@ fun ChatRoot(
                 when (val p = phase) {
                     ChatPhase.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.semantics { contentDescription = "Opening chat" }) }
                     ChatPhase.NoAddress -> Notice("Chat needs your address", "This phone does not know the address of the account yet. Open Settings once, or sign in again.")
-                    is ChatPhase.Failed -> Notice("Chat could not start", p.message) { Button(onClick = { session.start() }) { Text("Try again") } }
+                    is ChatPhase.Failed -> Notice("Chat could not start", p.message) { Button(onClick = { session.start() }, modifier = Modifier.testTag("chat-retry")) { Text("Try again") } }
                     ChatPhase.SignedOut -> Notice("You were signed out", "Sign in again to keep chatting. Your messages stay encrypted on this phone.")
                     ChatPhase.Removed -> {
                         val scope = rememberCoroutineScope()
                         var confirm by remember { mutableStateOf(false) }
                         Notice("This phone is no longer a chat device", "It was removed from your account, so nothing more reaches it. To chat here again, forget chat on this phone and set it up anew.") {
                             Button(onClick = { confirm = true }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Forget chat on this phone") }
+                        }
+                        if (confirm) EraseDialog(onConfirm = { confirm = false; scope.launch { session.forget(); home() } }, onDismiss = { confirm = false })
+                    }
+                    is ChatPhase.Blocked -> Notice("Chat is off on this phone", p.message)
+                    ChatPhase.KeyGone -> {
+                        val scope = rememberCoroutineScope()
+                        var confirm by remember { mutableStateOf(false) }
+                        Notice("Chat cannot be opened", KeyPresence.WORDS) {
+                            Button(onClick = { confirm = true }, modifier = Modifier.testTag("key-gone-reset")) { Text("Set chat up again") }
                         }
                         if (confirm) EraseDialog(onConfirm = { confirm = false; scope.launch { session.forget(); home() } }, onDismiss = { confirm = false })
                     }

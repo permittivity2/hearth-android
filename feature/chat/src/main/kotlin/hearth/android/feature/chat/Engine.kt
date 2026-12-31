@@ -198,6 +198,8 @@ class ChatEngine(
 
     private fun wiped() {
         client?.close(); client = null
+        // the store erased itself: the device must leave the account too (sent by the session, retried until confirmed)
+        marks?.let { m -> m.device(realm)?.let { PendingRemovals.add(m, realm, it) } }
         marks?.setDevice(realm, null)
         emit(ChatSignal.Wiped)
     }
@@ -779,15 +781,18 @@ class ChatEngine(
      * Forget chat on this phone: the device leaves the account (the realm stops delivering to it at once) and the store
      * goes, file and all; the caller deletes the Keystore key.
      */
-    suspend fun forget() = run {
+    suspend fun forget(): Boolean = run {
         val me = if (store.exists() && !store.isLocked()) getJ<Me>("state", "me") else null
         val id = me?.device_id ?: marks?.device(realm)
-        if (id != null) runCatching { api.device = id; api.call("DELETE", "/devices/$id") }
+        // the removal is recorded OUTSIDE the store first: if the relay cannot be reached now, it is sent later
+        if (id != null) marks?.let { PendingRemovals.add(it, realm, id) }
+        val left = marks?.let { PendingRemovals.retry(it, realm, api) } ?: emptySet()
         client?.close(); client = null
         runCatching { store.erase() }
         marks?.setDevice(realm, null)
         marks?.setCursor(realm, "")
         api.device = null
+        id == null || id !in left
     }
 
     fun close() { client?.close(); client = null; runCatching { store.close() } }

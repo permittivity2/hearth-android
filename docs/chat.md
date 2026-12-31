@@ -62,6 +62,28 @@ at `wss://chat.<bd>/api/live`, with the account's OAuth token.
 - **Forget chat on this phone** (and detaching the account) removes this device from the account on the realm first,
   then erases the store file and deletes the Keystore key.
 
+## After the independent review (2026-12-31, fable-4)
+- **The animal passcode is not shown while it is entered**: the line above the grid says only "3 of 7 to 10 chosen";
+  a picked tile gets a plain check mark, no number; TalkBack hears the count, never which animal or its place.
+  "Show my picks" (off by default, like "Show what I type") shows the order and lets TalkBack name the picks.
+- **First use never replaces an identity blindly**: whether the account already has a chat identity is asked first;
+  only a 404 means "none". A timeout, a 5xx or no connection blocks the setup ("Could not check whether chat is already
+  set up on this account: try again").
+- **Forget and erase-after-N always tell the relay**: the device id is kept outside the store as a pending removal
+  BEFORE the store is erased, and `DELETE /chat/devices/{id}` is retried at every start, when the network comes back
+  and in the background check, until the relay confirms (2xx, or 404: already gone). The dialog and the note after it
+  say which happened.
+- **A gone Keystore key is said, never counted**: a marker beside the store records that the device key was made; if
+  the Keystore later has no key, no new one is made (it would make the right passcode look wrong and could set off
+  erase-after-N): the core answers `Platform`, nothing is counted, and the screen says "This phone's secure key is gone
+  (restored, or its screen lock changed?). The chat on this phone cannot be opened: set chat up again."
+- **The device id is never in the WebSocket URL** (web servers log URLs): `X-Hearth-Device` only.
+- **Chat is off when the sign-in tokens could not be kept encrypted** (the Keystore refused EncryptedSharedPreferences):
+  such tokens could replace the chat identity.
+- **The default device name is "Android phone"** (the model is only offered as an example).
+- **The notification actions** of the exported MainActivity (open the chat, the account, a message) count only with this
+  install's random token, which only the app's own notifications carry.
+
 ## Stale devices (hearth-chat-core 0.1.1)
 Setting chat up again on a phone (after "Forget chat on this phone", a reinstall, or a cleared app) makes a **new chat
 identity** whose signed device list names only the new device. What the app does about the devices left over:
@@ -82,7 +104,7 @@ identity** whose signed device list names only the new device. What the app does
   (`removeStale(groupId)`, posted like any commit, 409 retried).
 
 ## Delivery
-- **The live connection** (`LiveConnection`): the WebSocket at `wss://chat.<bd>/api/live?since=<cursor>&device=<id>`
+- **The live connection** (`LiveConnection`): the WebSocket at `wss://chat.<bd>/api/live?since=<cursor>` (the device id in the `X-Hearth-Device` header only, never in the URL, which web servers log)
   with the bearer token and `X-Hearth-Device`, resumed from the cursor; acks go as frames on the socket. The web
   client's rule for dropped connections, line for line: no frame for 60 s = the socket is dead: close and reconnect at
   once (backoff back to 1 s); a drop otherwise waits 1, 2, 4 ... 60 s with jitter; two sockets in a row that never

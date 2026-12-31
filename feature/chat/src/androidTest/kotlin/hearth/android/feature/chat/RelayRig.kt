@@ -6,6 +6,7 @@ import com.silverliningsllc.hearth.chat.core.ChatStore
 import okhttp3.OkHttpClient
 import org.junit.Assume.assumeTrue
 import java.io.File
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 /**
  * The device tests' relay: hearth-chat-core's relay stub (tests/relay-stub/relay.mjs, plain Node) on the build
@@ -16,8 +17,15 @@ object RelayRig {
     val base: String? get() = InstrumentationRegistry.getArguments().getString("relay")
     fun need(): String { val b = base; assumeTrue("no relay stub given (-e relay ...)", b != null); return b!! }
 
-    fun http(address: String): OkHttpClient = OkHttpClient.Builder()
-        .addInterceptor { c -> c.proceed(c.request().newBuilder().header("Authorization", "Bearer $address").build()) }
+    fun http(address: String, gate: (okhttp3.Request) -> Int? = { null }): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor { c ->
+            // a test may answer a call itself (a status) instead of the relay: an outage on one path
+            val r = c.request()
+            val status = gate(r)
+            if (status != null) okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1).code(status).message("test")
+                .body(okhttp3.ResponseBody.Companion.run { """{"error":"the test says $status"}""".toResponseBody(null) }).build()
+            else c.proceed(r.newBuilder().header("Authorization", "Bearer $address").build())
+        }
         .build()
 
     val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -42,8 +50,9 @@ class GateTransport(private val inner: ChatTransport) : ChatTransport {
 class Dev(val address: String, base: String, val run: String, suffix: String = "") {
     val boot = TestBoot()
     val alias = "hearth-chat-test-$run-" + address.substringBefore('@') + suffix
-    val secret = KeystoreSecret(alias)
     val file = File(RelayRig.dir(), "$run-${address.substringBefore('@')}$suffix.store")
+    val marker = File(file.path + ".key-made")
+    val secret = KeystoreSecret(alias, marker)
     val marks = MemMarksA()
     var store: ChatStore = ChatStore.open(file.path, secret, boot)
     val transport = GateTransport(HttpChatTransport(RelayRig.http(address), base))
@@ -69,4 +78,7 @@ class MemMarksA : ChatMarks {
     override fun notified(realm: String) = m["n$realm"]?.toLong() ?: 0L
     override fun setNotified(realm: String, seq: Long) { m["n$realm"] = seq.toString() }
     override var notify = false
+    private val pending = HashMap<String, Set<String>>()
+    override fun pendingRemovals(realm: String) = pending[realm] ?: emptySet()
+    override fun setPendingRemovals(realm: String, ids: Set<String>) { pending[realm] = ids }
 }
