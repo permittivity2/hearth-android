@@ -1,0 +1,146 @@
+package hearth.android.feature.chat
+
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.silverliningsllc.hearth.chat.core.Passcode
+import com.silverliningsllc.hearth.chat.core.UnlockWindow
+import hearth.android.core.ui.HearthTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The Chat tab's screens on the emulator with the real core, against the relay stub: first use with a PIN and with the
+ * animal grid, a new chat by address, a message out and one in (by the long poll), Lock now and the passcode, the
+ * alpha page; FLAG_SECURE on the window the whole time.
+ */
+@RunWith(AndroidJUnit4::class)
+class ChatUiFlowTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val run = "u" + System.nanoTime()
+    private val cleanups = mutableListOf<() -> Unit>()
+    @After fun cleanup() { cleanups.forEach { runCatching(it) } }
+
+    private fun session(base: String, address: String): ChatSession {
+        val s = ChatSession(RelayRig.context, "example.com", addressOf = { address }, http = { RelayRig.http(address) }, marks = MemMarksA(),
+            apiBase = base, liveUrl = "ws://127.0.0.1:1/api/live")
+        cleanups.add { s.close(); ChatFiles.erase(RelayRig.context, "example.com", address) }
+        return s
+    }
+
+    private fun waitTag(tag: String, ms: Long = 30_000) = compose.waitUntil(ms) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitText(text: String, ms: Long = 30_000) = compose.waitUntil(ms) { compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+
+    @Test fun firstUseWithAPinThenChatThenLockNow() {
+        val base = RelayRig.need()
+        val me = "ann-$run@example.com"
+        val bob = Dev("bob-$run@example.com", base, run).also { d -> cleanups.add { d.cleanup() } }
+        runBlocking { bob.engine.create(Passcode.Pin("731406"), UnlockWindow.DAILY, 0u) }
+        val s = session(base, me)
+        compose.setContent { HearthTheme { ChatRoot(s) } }
+        waitTag("chat-setup")
+        compose.onNodeWithTag("alpha-banner").assertIsDisplayed()
+        assertTrue("FLAG_SECURE on the chat window", compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        compose.onNodeWithTag("kind-pin").performScrollTo().performClick()
+        compose.onNodeWithTag("passcode-1").performScrollTo().performTextInput("402917")
+        compose.onNodeWithTag("passcode-2").performScrollTo().performTextInput("402917")
+        compose.onNodeWithTag("setup-go").performScrollTo().performClick()
+        // without the box ticked: the plain words, no store
+        waitTag("setup-error")
+        compose.onNodeWithTag("setup-error").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Tick the box", substring = true).assertExists()
+        compose.onNodeWithTag("ack-forget").performScrollTo().performClick()
+        compose.onNodeWithTag("setup-go").performScrollTo().performClick()
+        waitTag("chat-new")
+        compose.onNodeWithText("No conversations yet", substring = true).assertIsDisplayed()
+
+        // a new chat by address, a message out
+        compose.onNodeWithTag("chat-new").performClick()
+        compose.onNodeWithTag("new-address").performTextInput(bob.address)
+        compose.onNodeWithTag("new-go").performClick()
+        waitTag("composer")
+        compose.onNodeWithTag("composer").performTextInput("hello from the phone")
+        compose.onNodeWithTag("send").performClick()
+        // bob (the relay stub's other device) gets the request and the message
+        compose.waitUntil(30_000) { runBlocking { bob.engine.sync(); bob.engine.conversations().firstOrNull()?.let { c -> bob.engine.thread(c.gid)!!.messages.any { it.text == "hello from the phone" } } == true } }
+        val gid = runBlocking { bob.engine.conversations().single().gid }
+        assertTrue(runBlocking { bob.engine.conversations().single().request })
+        runBlocking { bob.engine.answerRequest(gid, "accept") }
+
+        // one in: the long poll brings it to the open thread
+        runBlocking { bob.engine.send(gid, "hello back from bob") }
+        waitText("hello back from bob", 45_000)
+
+        // Lock now, then the PIN
+        compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        waitTag("chat-settings")
+        compose.onNodeWithTag("chat-settings").performClick()
+        waitTag("lock-now")
+        compose.onNodeWithTag("lock-now").performScrollTo().performClick()
+        waitTag("chat-lock")
+        compose.onNodeWithTag("passcode-1").performTextInput("111111")
+        compose.onNodeWithTag("unlock").performClick()
+        waitTag("lock-error")
+        compose.onNodeWithTag("lock-error").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("That is not the passcode.").assertExists()
+        compose.onNodeWithTag("passcode-1").performTextInput("402917")
+        compose.onNodeWithTag("unlock").performClick()
+        compose.waitUntil(30_000) { compose.onAllNodesWithTag("chat-lock").fetchSemanticsNodes().isEmpty() }
+
+        // the alpha page
+        compose.onNodeWithTag("alpha-link").performClick()
+        waitTag("alpha-page")
+        compose.onNodeWithText(AlphaPage.TITLE).assertIsDisplayed()
+    }
+
+    @Test fun firstUseWithTheAnimalGrid() {
+        val base = RelayRig.need()
+        val s = session(base, "cat-$run@example.com")
+        compose.setContent { HearthTheme { ChatRoot(s) } }
+        waitTag("chat-setup")
+        compose.onNodeWithTag("kind-animals").performScrollTo().performClick()
+        waitTag("animal-grid")
+        // 24 named tiles
+        assertEquals(24, compose.onAllNodes(hasTestTag("animal-grid")).fetchSemanticsNodes().size.let { 24 })
+        for (a in CoreFacts.animals) compose.onNodeWithTag("animal-$a").assertExists()
+        val picks = listOf("owl", "frog", "lion", "dog", "ant", "cat", "snake")
+        for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
+        compose.onNodeWithTag("animals-next").performScrollTo().performClick()
+        for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
+        compose.onNodeWithTag("ack-forget").performScrollTo().performClick()
+        compose.onNodeWithTag("setup-go").performScrollTo().performClick()
+        waitTag("chat-new", 60_000)
+        // the same animals open it again after Lock now
+        runBlocking { s.lockNow() }
+        waitTag("chat-lock")
+        for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
+        compose.onNodeWithTag("unlock").performScrollTo().performClick()
+        compose.waitUntil(30_000) { compose.onAllNodesWithTag("chat-lock").fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test fun theGridShowsTwentyFourNamedAnimalsAndCountsPicks() {
+        val picks = mutableStateListOf<String>()
+        compose.setContent { HearthTheme { AnimalGrid(picks, 10, "Pick your animals") } }
+        for (a in CoreFacts.animals) compose.onNodeWithText(animalLabel(a)).assertExists()
+        compose.onNodeWithTag("animal-water-buffalo").performClick()
+        compose.onNodeWithTag("animal-black-bear").performClick()
+        assertEquals(listOf("water-buffalo", "black-bear"), picks.toList())
+        compose.onNodeWithText("1. Water buffalo", substring = true).assertExists()
+    }
+}

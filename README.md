@@ -9,7 +9,8 @@ upload -- big files in parts where the suite takes them -- share links through A
 to it from other apps, images and PDFs opened in the app) and your notes (search, read, edit, write, share as
 text; text sent from other apps becomes a note), your contacts and your calendar (0.7.0, below), the suite's one search as its own tab, each list kept on the phone
 so it opens at once; a check for new mail in the background with one notification per message; a biometric lock;
-a Dark / Light / as-the-phone theme; and a place kept for chat the day a suite grows it. Native Kotlin, Jetpack
+a Dark / Light / as-the-phone theme; and **Hearth Chat** (0.17.0, ALPHA): end-to-end encrypted conversations with its
+own passcode lock (below, and `docs/chat.md`). Native Kotlin, Jetpack
 Compose, Material 3, in the suite's skin. AGPL-3.0, like hearthd.
 
 The stock build is Gardner's (`com.silverliningsllc.hearth`, Google Play later); nothing else in the code names a
@@ -190,7 +191,20 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   Send refuses it; outbox messages refused for that reason are queued again once after the update, the person's text
   kept; names show whole in the message details and the list (`from_parsed`/`to_list`/`cc_list`/`reply_to_list`
   used when a suite sends them).
-- **Chat** (0.5.0): a tab of its own whose page says "Coming end of Q1 2027 or before".
+- **Hearth Chat** (0.17.0, ALPHA -- "Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it
+  can change or break without notice.", the banner on every chat screen): the Chat tab is end-to-end encrypted chat
+  (MLS) through hearth-chat-core, the shared Rust library, as an `.aar` (`feature/chat`). First use sets a **Hearth
+  passcode** -- a PIN (6+), a passphrase (12+) or the **animal grid** (7-10 of 24 drawn animals, in order, shuffled
+  every time) -- that, mixed with an Android Keystore key (StrongBox where present), encrypts everything chat keeps on
+  the phone (`noBackupFilesDir`, out of every backup); the **app lock** asks every open (default), once a day or once a
+  week, always after a restart, waits longer after each wrong guess, can erase after N (off by default), "Lock now".
+  Conversations and Requests (accept / decline / block), a thread with replies and reactions, groups up to 50 (name,
+  add, remove, leave), safety numbers (60 digits and a QR) with a verified mark, new chats by exact address with the
+  address book's suggestions, the realm's chat settings, devices, "Forget chat on this phone". Live by WebSocket at
+  `wss://chat.<bd>/api/live` with the web client's watchdog and backoff, the long poll as fallback; while closed, an
+  optional 15-minute check raises one "New message" notification with nothing in it, and never opens the store
+  (`docs/chat.md`). `FLAG_SECURE` on every chat screen, no keyboard learning, no autofill, no text in a log or a
+  notification.
 - **No DI framework**: a hand-written graph in `HearthApp` (`HearthGraph`) wires a dozen classes. No analytics, no
   crash reporting, no Google Play Services (the QR scanner is ZXing).
 
@@ -214,8 +228,15 @@ Gradle at the JDK it provisioned: `export JAVA_HOME=$HOME/.gradle/jdks/eclipse_a
 Studio brings its own). The AVD `hearth-m0` (Android 17, API 37, x86_64) is there: `emulator -avd hearth-m0`, then
 `adb install -r app/build/outputs/apk/debug/app-debug.apk`; on a phone with USB debugging the same `adb install`.
 
+**Chat's core** is not in this repository (its releases are not hosted yet): run `tools/fetch-chat-core.sh` once
+(`HEARTH_CHAT_CORE_URL` = a directory or URL holding `hearth-chat-core-<v>.aar` and `.pom`; default
+`~/hearth-core-art/dist-android`). It checks both files against `third_party/hearth-chat-core.pin`, and Gradle checks
+them again. Chat's device tests run the real core against the core's relay stub:
+`RELAY_JS=<hearth-chat-core>/tests/relay-stub/relay.mjs tools/chat-device-tests.sh` (`docs/chat.md`).
+
 CI (`.github/workflows/android.yml`) runs the unit tests and builds the debug APK on every push; the APK is the
-run's `hearth-debug-apk` artifact.
+run's `hearth-debug-apk` artifact. Its "hearth-chat-core" step needs the repository variable `HEARTH_CHAT_CORE_URL`
+(not set until the core's hosting is decided: the step fails without it).
 
 ## Forking
 `gradle.properties` holds the knobs (`docs/forking.md`):
@@ -245,7 +266,8 @@ feature/drive   folders by id with crumbs (cached), download, upload (chunked ov
 feature/notes   list with search, read (Markdown), edit with the revision, new
 feature/contacts  the address book: its own Room copy and queue, list/search/A-Z, card, form, trash, import
 feature/calendar  month/week/day/agenda over its own Room copy and queue, event, form, this-or-all for a series
-feature/chat    the stub behind the index's chat family
-tools/          abilities_to_kotlin.py
-docs/           architecture, the connect link, forking, offline and background
+feature/chat    Hearth Chat: the engine around hearth-chat-core, the store and its Keystore key, the live connection, the screens
+tools/          abilities_to_kotlin.py, fetch-chat-core.sh, chat-device-tests.sh
+third_party/    hearth-chat-core.pin (the core's version and sha256s; the files themselves are fetched, never committed)
+docs/           architecture, chat, the connect link, forking, offline and background
 ```

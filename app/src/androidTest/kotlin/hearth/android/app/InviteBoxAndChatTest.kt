@@ -24,8 +24,8 @@ import hearth.android.core.ui.InviteBoxContent
 import hearth.android.core.ui.InviteBoxModel
 import hearth.android.core.ui.InviteBoxState
 import hearth.android.core.ui.InviteSource
-import hearth.android.feature.chat.CHAT_COMING
-import hearth.android.feature.chat.ChatScreen
+import hearth.android.feature.chat.AlphaPage
+import hearth.android.feature.chat.ChatRoot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -103,11 +103,11 @@ class InviteBoxAndChatTest {
         compose.onNodeWithTag("invite-button").assertIsNotEnabled()
     }
 
-    @Test fun theChatPageSaysWhenChatComes() {
-        compose.setContent { HearthTheme { ChatScreen() } }
-        compose.onNodeWithText("Chat").assertIsDisplayed()
-        compose.onNodeWithTag("chat-coming").assertIsDisplayed()
-        compose.onNodeWithText(CHAT_COMING).assertIsDisplayed()
-        assertEquals("Coming end of Q1 2027 or before", CHAT_COMING)
+    /** 0.17.0: the Chat tab is Hearth Chat; without a session it still shows the alpha banner, verbatim. */
+    @Test fun theChatTabShowsTheAlphaBanner() {
+        compose.setContent { HearthTheme { ChatRoot(session = null) } }
+        compose.onNodeWithTag("alpha-banner").assertIsDisplayed()
+        compose.onNodeWithText("Alpha. " + AlphaPage.NOTICE_FALLBACK).assertIsDisplayed()
+        assertEquals("Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it can change or break without notice.", AlphaPage.NOTICE_FALLBACK)
     }
 }

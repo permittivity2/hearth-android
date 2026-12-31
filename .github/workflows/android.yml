@@ -33,6 +33,15 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
+      # Hearth Chat's core (an .aar, pinned by sha256 in third_party/hearth-chat-core.pin). Its hosting is not decided
+      # yet: until the repository variable HEARTH_CHAT_CORE_URL names it, this step fails (docs/chat.md).
+      - name: hearth-chat-core
+        env:
+          HEARTH_CHAT_CORE_URL: ${{ vars.HEARTH_CHAT_CORE_URL }}
+        run: |
+          if [ -z "$HEARTH_CHAT_CORE_URL" ]; then echo "HEARTH_CHAT_CORE_URL is not set: the chat core's hosting is not decided yet"; exit 1; fi
+          tools/fetch-chat-core.sh
+
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --console=plain --stacktrace
 

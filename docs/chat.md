@@ -1,0 +1,117 @@
+# Hearth Chat in the app (0.17.0, ALPHA)
+
+> Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it can change or break without notice.
+
+The Chat tab is Hearth Chat: end-to-end encrypted conversations (MLS, RFC 9420) with people of the same realm, one to
+one and in groups of up to 50. All the cryptography runs on the phone in **hearth-chat-core** (Rust, OpenMLS), the
+same library the web client and `hearth-cli chat` use, here as an Android library (`.aar`, UniFFI Kotlin bindings,
+package `com.silverliningsllc.hearth.chat.core`). The realm only stores and forwards ciphertext it has no key for
+(hearth: `docs/chat.md`). The app talks to the realm's API only (`api.<bd>/api/v1/chat/...`) plus the live connection
+at `wss://chat.<bd>/api/live`, with the account's OAuth token.
+
+## What the person sees
+- **First use**: a passcode (a PIN of 6+ digits, a passphrase of 12+ characters, or the **animal grid**: 7 to 10 of 24
+  animals in order, no repeats), its strength line from the core, when to ask for it (every open -- the default --,
+  once a day, once a week; always after the phone restarts), "erase after N wrong passcodes" (off by default), the plain
+  warning that a forgotten passcode loses the messages on this phone and the server cannot recover them (a box to tick),
+  and the name of this phone as the people one chats with see it. If the account already has chat on another device,
+  the warning says that this starts a new chat identity (linking devices comes later).
+- **The lock**: the passcode of the kind set up; wrong ones wait longer and longer (the core's delays, shown as a
+  countdown); "Forgot your passcode?" explains and offers to erase chat on this phone. "Lock now" in the settings
+  forgets the cached unlock. The app going to the background locks the store (every window); a daily/weekly unlock
+  resumes on return within its window and the same boot; the first open after a phone restart always asks.
+- **Conversations**: Chats and Requests (a badge with the count), a search box over what this phone holds (the core's
+  index, inside the encrypted store), each row with the unread count, the time, a preview, "safety number changed".
+- **A thread**: bubbles with day separators and a time after an hour's gap, the sender's address once per run in
+  groups, replies (quoted), reactions (six emoji, toggled), a "not sent · Retry" state, the request banner (Accept /
+  Decline / Block), the "safety number changed" banner with Review, a plain note when there is no connection ("Sending
+  needs a connection: a message that could not go stays here as “not sent” with Retry"). Long press a bubble: Reply or
+  React.
+- **About a conversation**: its name (encrypted like the messages), the people with their marks, Safety number, Add
+  someone (exact address), Remove (groups), Leave.
+- **Safety number**: the 60 digits in groups of five and the same as a QR (`hcsn1:<digits>`, drawn with ZXing's
+  encoder), "They match: mark as verified", the new-identity notice with "Accept the new safety number".
+- **New chat / New group**: exact addresses only (nobody can be found by name); the Hearth address book's suggestions
+  (`mail-recipients`, else contacts-list) under the field, with the note that only an address of this realm can be
+  reached by chat. Plain words when an address cannot be reached.
+- **Settings**: who may start a chat (anyone / only people I have chatted with or have in my contacts), message
+  requests on/off (`chat-settings`), the app lock (window, wipe, change the passcode, Lock now), notifications, the
+  account's chat devices, this phone's facts, "Forget chat on this phone".
+- **The alpha banner** on every chat screen, the core's sentence verbatim (`alphaNotice()`), and "What does alpha
+  mean?" (`alphaLink()`) opening the short page of the web client, word for word.
+
+## How the phone keeps it
+- **The store**: one file per account, `noBackupFilesDir/chat/<realm>/<sha256(address)[:12]>.store` (mode 0600; never
+  in Auto Backup or a phone-to-phone transfer: `allowBackup="false"` and `res/xml/data_extraction_rules.xml` exclude
+  everything). Every record -- the MLS state, messages, names, previews, reactions, verified marks, the search index,
+  the cursor -- is encrypted by the core (XChaCha20-Poly1305) under a data key wrapped by Argon2id(passcode) **mixed with
+  a device secret**: an HMAC-SHA-256 key in the **Android Keystore** (StrongBox when the phone has one, else the TEE),
+  `setUserAuthenticationRequired(false)`, alias `hearth-chat-<hash>` (`KeystoreSecret`). A copy of the file without this
+  phone's Keystore opens nowhere, whatever the passcode.
+- **The boot id** (`AndroidBootId`): `Settings.Global.BOOT_COUNT`, else the boot time to the minute. A cached unlock is
+  bound to it: a restart always asks for the passcode.
+- **Plain, on purpose** (`shared_prefs/hearth-chat-marks.xml`): this phone's chat device id and the cursor it last
+  processed per realm, the last item number a notification was raised for, the notification switch. The relay knows
+  all of them; none says who wrote or what.
+- **Never**: message text or a conversation's name in a log, a crash report (the app has none), an analytics call (none),
+  a notification, a URL, the clipboard (no automatic copy; no copy button in v1), Android's backup. The composer and
+  every chat field ask the keyboard not to learn (`IME_FLAG_NO_PERSONALIZED_LEARNING`), autofill is kept away from the
+  chat screens, and the window is `FLAG_SECURE` while chat is on screen (no screenshots, no screen recording, a blank
+  thumbnail in Recents). The animal grid is not drawn while the window has lost focus and is shuffled again on return.
+  The generated Kotlin classes of the core print their fields in `toString()`: the app never logs an event or a record.
+- **Forget chat on this phone** (and detaching the account) removes this device from the account on the realm first,
+  then erases the store file and deletes the Keystore key.
+
+## Delivery
+- **The live connection** (`LiveConnection`): the WebSocket at `wss://chat.<bd>/api/live?since=<cursor>&device=<id>`
+  with the bearer token and `X-Hearth-Device`, resumed from the cursor; acks go as frames on the socket. The web
+  client's rule for dropped connections, line for line: no frame for 60 s = the socket is dead: close and reconnect at
+  once (backoff back to 1 s); a drop otherwise waits 1, 2, 4 ... 60 s with jitter; two sockets in a row that never
+  open switch to the long poll (`chat-wait` through the API) for five minutes; a network that comes back
+  (`ConnectivityManager` default-network callback) and the app coming to the foreground wake it at once (one plain
+  catch-up first; a socket that spoke in the last 30 s is kept). The list's badge says Live, Connected (long poll),
+  Reconnecting... or Offline.
+- **The order of steps** (`ChatEngine`): a page is ingested by the core, the store saved and flushed, and only then is
+  the cursor acked (the relay deletes what every device acked). A message is encrypted, written to the store (the
+  ratchet moved) and only then posted; a 409 (the conversation moved on) catches up and encrypts again.
+- **No push in v1.** While chat is closed, a WorkManager job (`ChatPollWorker`, every 15 minutes, only while the
+  notification switch is on -- off by default; Android 13's permission is asked when the switch is turned on, not at
+  launch) runs `BackgroundCheck`:
+  - It **never opens the store and never decrypts.** It calls `chat-changes?since=<the cursor the app last processed>`
+    as this phone's device (both from the plain marks above) and looks only at whether items are there and at their
+    numbers.
+  - It **does not ack and does not move the cursor**: the items stay on the relay, untouched, for the app to fetch,
+    decrypt and ack when the person opens chat and unlocks it.
+  - When the highest item number is above the last one notified, it raises **one** notification: title "New message",
+    no sender, no text, no conversation, no count; channel `chat`, lock-screen visibility SECRET (channel and
+    notification). Tapping it opens the app on the Chat tab, where the lock asks as usual.
+  - An account whose chat is open on the screen is skipped (its live connection has them).
+- **Offline**: v1 sends only with a connection. A message that could not go stays in the thread as "not sent" with
+  Retry (its ciphertext kept, so Retry posts the very same bytes); there is no queue behind it. Unlocking works offline.
+
+## Building against the core
+The core's repository is private and its releases are not hosted yet, so the `.aar` is **not** in this repository:
+`tools/fetch-chat-core.sh` puts `hearth-chat-core-<v>.aar` and its `.pom` into `third_party/maven/` (git-ignored) from
+`HEARTH_CHAT_CORE_URL` (a directory, a `file://` URL, or an `https://` base URL) -- by default
+`~/hearth-core-art/dist-android`, the core's `tools/build-android.sh` output copied to the build machine -- and refuses
+any bytes whose sha256 differs from `third_party/hearth-chat-core.pin`. The Gradle build of `:feature:chat` checks the
+same hashes again (`verifyChatCore`, before `preBuild`), and JNA's `.aar` (the core's one dependency, from Maven
+Central) against its pinned sha256 too. Bumping the core = a new version and new hashes in the pin file, in one
+commit. When the hosting is decided (the plan's static Maven at `https://projects.silverliningsllc.com/maven/`, or
+GitHub release assets), CI sets `HEARTH_CHAT_CORE_URL` (the workflow's repository variable) and the fetch step works
+there too; until then CI fails at that step.
+
+## Tests
+- JVM (`./gradlew :feature:chat:testDebugUnitTest`): the passcode rules and the animal grid's order and shuffle
+  (`PasscodesTest`), the catch-up loop and the background check with a fake relay -- never an ack, never a moved
+  cursor, one notification per new item number (`SyncTest`), the live connection's watchdog, backoff, long-poll
+  fallback and wake with a fake clock and fake sockets (`LiveTest`).
+- Device (`RELAY_JS=<core>/tests/relay-stub/relay.mjs tools/chat-device-tests.sh`): the REAL core (x86_64 on the
+  emulator), the real Keystore key and store, against the core's relay stub on the build machine through `adb reverse`
+  (cleartext to 127.0.0.1 is allowed for the test APK only). `ChatEngineRelayTest`: a request and its acceptance, both
+  ways, a reply, a reaction, a name, equal safety numbers and the verified mark, a group of three, the lock windows, a
+  wrong passcode counted, the restart rule, Lock now, search, the long poll carrying a message, the background check
+  while locked (no ack, the item still there for the app), the canary absent from every store file, forget; plain words
+  for an unknown address; wipe-after counting. `ChatUiFlowTest`: first use with a PIN (the unticked box refused in
+  words), FLAG_SECURE on the window, a new chat by address, a message out and one in, Lock now and the PIN, the alpha
+  page; first use with the animal grid and unlocking with it; the grid's 24 named tiles.

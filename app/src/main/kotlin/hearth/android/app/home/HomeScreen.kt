@@ -81,7 +81,8 @@ import hearth.android.app.onboarding.ConnectScreen
 import hearth.android.core.ui.EmptyState
 import hearth.android.core.ui.ErrorBanner
 import hearth.android.core.ui.LoadingBox
-import hearth.android.feature.chat.ChatScreen
+import hearth.android.feature.chat.ChatRoot
+import hearth.android.feature.chat.AddressSuggestion
 import hearth.android.feature.drive.DriveScreen
 import hearth.android.feature.mail.MailRoutes
 import hearth.android.feature.mail.mailGraph
@@ -153,7 +154,7 @@ private fun connectRoute(t: ConnectTarget) = "$ACCOUNTS/connect/${t.baseDomain}?
 /** Home: the bottom bar with the tabs the suite's index allows, each a nested graph. */
 @Composable
 fun HomeScreen(graph: HearthGraph, acct: AccountGraph, openUri: (String, String?) -> Unit, open: OpenMessage? = null, onOpenTaken: () -> Unit = {},
-               link: ConnectTarget? = null, onLinkTaken: () -> Unit = {}) {
+               link: ConnectTarget? = null, onLinkTaken: () -> Unit = {}, chatOpen: Boolean = false, onChatTaken: () -> Unit = {}) {
     val index by acct.index.collectAsStateWithLifecycle()
     var loading by remember { mutableStateOf(index.abilities.isEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -186,13 +187,13 @@ fun HomeScreen(graph: HearthGraph, acct: AccountGraph, openUri: (String, String?
             val others = graph.accounts.collectAsStateWithLifecycle().value.filter { it.baseDomain != acct.baseDomain }
             others.forEach { o -> androidx.compose.material3.OutlinedButton(onClick = { graph.switchTo(o.baseDomain) }, modifier = Modifier.padding(horizontal = 24.dp)) { Text("Switch to ${o.address.collectAsStateWithLifecycle().value}") } }
         }
-        else -> HomeTabs(graph, acct, index, openUri, open, onOpenTaken, link, onLinkTaken)
+        else -> HomeTabs(graph, acct, index, openUri, open, onOpenTaken, link, onLinkTaken, chatOpen, onChatTaken)
     }
 }
 
 @Composable
 private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex, openUri: (String, String?) -> Unit, open: OpenMessage?, onOpenTaken: () -> Unit,
-                     link: ConnectTarget?, onLinkTaken: () -> Unit) {
+                     link: ConnectTarget?, onLinkTaken: () -> Unit, chatOpen: Boolean = false, onChatTaken: () -> Unit = {}) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val rows = rememberAccountRows(graph)
@@ -229,6 +230,8 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
     // 0.10.0: a tab tap lands at the tab's root, a re-tap scrolls it to the top (TabNav)
     val reselect = remember { hearth.android.core.ui.TabReselect() }
     fun go(tab: Tab) { if (TabNav.go(nav, tab.route, tabs.firstOrNull { isOn(it) }?.route)) reselect.bump(tab.key) }
+    // the chat notification was tapped: the Chat tab (its lock asks as usual)
+    LaunchedEffect(chatOpen) { if (chatOpen) { all["chat"]?.let { TabNav.go(nav, it.route, tabs.firstOrNull { t -> isOn(t) }?.route) }; onChatTaken() } }
     // "Open in Drive" (after Save to Drive) and a folder hit of the search: the Drive tab itself, at that folder
     var driveOpen by remember { mutableStateOf<hearth.android.feature.drive.Crumb?>(null) }
     fun openDriveFolder(id: Long?, name: String) {
@@ -379,7 +382,12 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
                     }
                 }, invites = invites, onAiSettings = { nav.navigate(SettingsRoutes.AI) })
             }
-            composable("chat") { ChatScreen(invites = invites) }
+            // Hearth Chat (0.17.0): end-to-end encrypted, its own lock; suggestions for a new chat from the Hearth address book
+            composable("chat") {
+                ChatRoot(acct.chat, invites = invites?.let { m -> { hearth.android.core.ui.InviteAction(m) } },
+                    suggest = { q -> acct.recipients.suggest(q).items.map { AddressSuggestion(it.name, it.address) } },
+                    notify = graph.chatNotify)
+            }
             composable("settings") { SettingsScreen(graph, acct, onAbout = { nav.navigate("about") }, onModifyDomains = { nav.navigate(ACCOUNTS) }, invites = invites, onOpen = { nav.navigate(it) }) }
             // Settings' own screens (0.8.0): the block list, the identities, the AI approvals -- in the app, over the API
             val settingsSource = AccountSettingsSource.of({ acct.client() }, { acct.index.value.hasMailIdentities })

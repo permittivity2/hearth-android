@@ -16,6 +16,12 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // hearth-chat-core (the chat's end-to-end encryption): put here by tools/fetch-chat-core.sh, checked against
+        // third_party/hearth-chat-core.pin; only that one group is ever looked for here
+        maven {
+            url = uri("third_party/maven")
+            content { includeGroup("com.silverliningsllc.hearth") }
+        }
     }
 }
 

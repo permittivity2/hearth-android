@@ -31,7 +31,8 @@ import hearth.android.core.auth.SuiteDiscovery
 import hearth.android.core.auth.TokenEndpoint
 import hearth.android.core.auth.TokenStore
 import hearth.android.core.auth.redirectUriFor
-import hearth.android.feature.chat.ChatRepository
+import hearth.android.feature.chat.ChatSession
+import hearth.android.feature.chat.PrefsChatMarks
 import hearth.android.feature.drive.DriveRepository
 import hearth.android.feature.mail.MailRepository
 import hearth.android.feature.notes.NotesRepository
@@ -135,7 +136,27 @@ class AccountGraph internal constructor(
     val driveSaver: AppDriveSaver by lazy { AppDriveSaver({ drive }, app.cacheDir) }
     val drive: DriveRepository get() = DriveRepository(client(), { _index.value }, driveCache)
     val notes: NotesRepository get() = NotesRepository(client(), notesCache)
-    val chat: ChatRepository get() = ChatRepository.stub { _index.value }
+    /**
+     * This account's Hearth Chat on this phone (0.17.0): its encrypted store, its device, its live connection. Made the
+     * first time the Chat tab or the background check asks; [chatIfStarted] does not make it.
+     */
+    private var chatRef: ChatSession? = null
+    val chat: ChatSession get() = synchronized(this) {
+        chatRef ?: ChatSession(app, baseDomain, addressOf = { _address.value.takeIf { '@' in it } }, http = { client().http },
+            marks = PrefsChatMarks(app.getSharedPreferences(PrefsChatMarks.FILE, android.content.Context.MODE_PRIVATE))).also { chatRef = it }
+    }
+    val chatIfStarted: ChatSession? get() = chatRef
+
+    /** Detach: chat on this phone goes too -- the device leaves the account while the token still works, the store and its key are erased. */
+    suspend fun forgetChat() {
+        val marks = PrefsChatMarks(app.getSharedPreferences(PrefsChatMarks.FILE, android.content.Context.MODE_PRIVATE))
+        if (marks.device(baseDomain) == null && chatRef == null) return
+        runCatching { kotlinx.coroutines.withTimeout(8_000) { chat.forget() } }
+        chatRef?.close()
+        val a = _address.value.takeIf { '@' in it }
+        if (a != null) hearth.android.feature.chat.ChatFiles.erase(app, baseDomain, a)
+        marks.setDevice(baseDomain, null); marks.setCursor(baseDomain, "")
+    }
 
     /** This account's invite box (hearthd 0.113.0): the count, the reason it is frozen, the send; null on an older suite. */
     private val inviteScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
@@ -202,6 +223,7 @@ class AccountGraph internal constructor(
 
     /** Signed out by the suite: the bus stops, the copy stays for a sign-in again (its outbox is that person's unsent mail). */
     fun close() {
+        runCatching { chatRef?.close() }
         runCatching { mailLive.scope.cancel() }
         runCatching { inviteScope.cancel() }
         runCatching { cache.db.close() }
@@ -241,6 +263,13 @@ class HearthGraph(private val app: Application) {
     /** Each account's tab order (0.8.0), kept on this phone. */
     val tabOrders = hearth.android.app.home.TabOrderStore(app.getSharedPreferences("hearth-tabs", Context.MODE_PRIVATE))
     val notifier = MailNotifier(app)
+    /** Chat's notification switch and its one content-free notification (0.17.0). */
+    val chatNotifier = hearth.android.app.work.ChatNotifier(app)
+    val chatMarks = PrefsChatMarks(app.getSharedPreferences(PrefsChatMarks.FILE, Context.MODE_PRIVATE))
+    val chatNotify = object : hearth.android.feature.chat.ChatNotifySetting {
+        override val on: Boolean get() = chatMarks.notify
+        override fun set(on: Boolean) { chatMarks.notify = on; jobs.scheduleChatPoll(on && _accounts.value.isNotEmpty()) }
+    }
     val jobs = BackgroundJobs(app)
 
     /** The last index and account answer of each suite, kept so the app opens without a network (nothing secret in them). */
@@ -256,6 +285,12 @@ class HearthGraph(private val app: Application) {
     val active: StateFlow<AccountGraph?> = _active.asStateFlow()
 
     init {
+        // chat: a network that comes back wakes every open live connection at once (the web client's rule)
+        runCatching {
+            app.getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { _accounts.value.forEach { it.chatIfStarted?.onNetwork() } }
+            })
+        }
         // 0.16.0: messages the server refused for a `Name <address>` recipient go back in the queue once (OutboxSender.repair
         // runs at the start of every outbox run); this asks for one run after the update
         val p = app.getSharedPreferences("hearth-settings", Context.MODE_PRIVATE)
@@ -277,7 +312,6 @@ class HearthGraph(private val app: Application) {
     val mail: MailRepository get() = current().mail
     val drive: DriveRepository get() = current().drive
     val notes: NotesRepository get() = current().notes
-    val chat: ChatRepository get() = current().chat
     fun client(): HearthClient = current().client()
 
     /** Shows [baseDomain]'s account (remembered for the next start). */
@@ -304,6 +338,7 @@ class HearthGraph(private val app: Application) {
         lock.unlocked()
         jobs.schedulePoll(settings.current.pollMinutes)
         if (settings.current.pollMinutes <= 0) jobs.pollNow()
+        jobs.scheduleChatPoll(chatMarks.notify)
     }
 
     /**
@@ -313,6 +348,7 @@ class HearthGraph(private val app: Application) {
      */
     suspend fun detach(baseDomain: String) {
         val a = account(baseDomain) ?: return
+        runCatching { a.forgetChat() }
         drop(baseDomain)
         a.sessions.revokeAndSignOut()
         a.purge()

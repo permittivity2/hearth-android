@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The module's device tests only: they talk to the core's relay stub on the build machine through `adb reverse`
+     (plain http to 127.0.0.1). The app's own network rules are untouched (HTTPS only). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:networkSecurityConfig="@xml/test_network" />
+</manifest>

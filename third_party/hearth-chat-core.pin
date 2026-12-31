@@ -1,0 +1,12 @@
+# hearth-chat-core for Android: the version the app builds against and the sha256 of each file, pinned.
+# tools/fetch-chat-core.sh puts the files under third_party/maven/ (never committed: .gitignore) and refuses any other
+# bytes; the Gradle build of :feature:chat checks the same hashes again before it compiles (task verifyChatCore).
+# Bump the core = a new version and new hashes here, in one commit; nothing floats.
+version=0.1.0
+aar.sha256=6c88ddb8aee9c69aa833341d2a20450480c9c7e58c749be90ee804969b43a297
+pom.sha256=57e28b7deab68a358d8e520f59aa646b0227151cd6182722c1526f755c643be8
+# where these came from: hearth-chat-core CI run 52993142231 (dist-android, SHA256SUMS)
+source.ci=52993142231
+# JNA (Maven Central), the core's one dependency; sha256 from docs/mobile-bindings.md of the core
+jna.version=5.19.1
+jna.aar.sha256=b57125cb7d16253f0d65a80f7d3a4c3664effa711b8bdbb7f87fb572ce1624ed

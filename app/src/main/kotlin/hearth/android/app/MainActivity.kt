@@ -39,10 +39,22 @@ class MainActivity : FragmentActivity() {
     /** A message to open (a notification was tapped), waiting for the home screen. */
     private val pendingOpen = mutableStateOf<OpenMessage?>(null)
     private val lockProblem = mutableStateOf<String?>(null)
+    /** The chat notification was tapped: the home screen opens the Chat tab. */
+    private val pendingChat = mutableStateOf(false)
 
     private val foregroundWatch = object : DefaultLifecycleObserver {
-        override fun onStart(owner: LifecycleOwner) { HearthApp.graph(this@MainActivity).lock.onForeground() }
-        override fun onStop(owner: LifecycleOwner) { HearthApp.graph(this@MainActivity).lock.onBackground() }
+        override fun onStart(owner: LifecycleOwner) {
+            val graph = HearthApp.graph(this@MainActivity)
+            graph.lock.onForeground()
+            // chat: a daily/weekly unlock resumes on this boot, an every-open one asks; the live connection wakes
+            graph.accounts.value.forEach { it.chatIfStarted?.onForeground() }
+        }
+        override fun onStop(owner: LifecycleOwner) {
+            val graph = HearthApp.graph(this@MainActivity)
+            graph.lock.onBackground()
+            // chat: the store locks (its keys leave memory) and the live connection closes whenever the app is not in front
+            graph.accounts.value.forEach { it.chatIfStarted?.onBackground() }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,9 +79,10 @@ class MainActivity : FragmentActivity() {
                 val locked by graph.lock.locked.collectAsStateWithLifecycle()
                 val link by pendingLink
                 val open by pendingOpen
+                val chatOpen by pendingChat
                 val problem by lockProblem
                 Box {
-                    AppRoot(graph, active, link, open, onLinkTaken = { pendingLink.value = null }, onOpenTaken = { pendingOpen.value = null }, openUri = { uri, mime -> openUri(uri, mime) })
+                    AppRoot(graph, active, link, open, chatOpen, onLinkTaken = { pendingLink.value = null }, onOpenTaken = { pendingOpen.value = null }, onChatTaken = { pendingChat.value = false }, openUri = { uri, mime -> openUri(uri, mime) })
                     if (locked && active != null) LockScreen(graph.appName, active!!.baseDomain, onUnlock = { unlock() }, problem = problem)
                 }
             }
@@ -96,6 +109,11 @@ class MainActivity : FragmentActivity() {
     /** A notification was tapped: its account comes to the screen (a 0.3.x notification names none: the active one), then the message. */
     private fun takeOpen(intent: Intent?) {
         val graph = HearthApp.graph(this)
+        if (intent?.action == ACTION_OPEN_CHAT) {
+            intent.getStringExtra(EXTRA_OPEN_ACCOUNT)?.takeIf { graph.account(it) != null }?.let { graph.switchTo(it); graph.chatNotifier.cancel(it) }
+            pendingChat.value = true
+            return
+        }
         if (intent?.action == ACTION_OPEN_ACCOUNT) { intent.getStringExtra(EXTRA_OPEN_ACCOUNT)?.let { graph.switchTo(it) }; return }
         // a tapped event reminder: its account comes to the screen, the home screen follows CalendarLinks to the event
         hearth.android.feature.calendar.CalendarLinks.of(intent)?.let { e ->
@@ -131,6 +149,7 @@ class MainActivity : FragmentActivity() {
     companion object {
         const val ACTION_OPEN_MESSAGE = "hearth.android.app.OPEN_MESSAGE"
         const val ACTION_OPEN_ACCOUNT = "hearth.android.app.OPEN_ACCOUNT"
+        const val ACTION_OPEN_CHAT = "hearth.android.app.OPEN_CHAT"
         const val EXTRA_OPEN_ACCOUNT = "hearth.open_account"
         const val EXTRA_OPEN_MAILBOX = "hearth.open_mailbox"
         const val EXTRA_OPEN_UID = "hearth.open_uid"
@@ -138,11 +157,12 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-private fun AppRoot(graph: HearthGraph, active: AccountGraph?, link: ConnectTarget?, open: OpenMessage?, onLinkTaken: () -> Unit, onOpenTaken: () -> Unit, openUri: (String, String?) -> Unit) {
+private fun AppRoot(graph: HearthGraph, active: AccountGraph?, link: ConnectTarget?, open: OpenMessage?, chatOpen: Boolean, onLinkTaken: () -> Unit, onOpenTaken: () -> Unit, onChatTaken: () -> Unit, openUri: (String, String?) -> Unit) {
     when (active) {
         // a switch of account starts the tabs afresh: every screen and view model is the new account's
         is AccountGraph -> androidx.compose.runtime.key(active.baseDomain) {
-            HomeScreen(graph, active, openUri = openUri, open = open?.takeIf { it.baseDomain == active.baseDomain }, onOpenTaken = onOpenTaken, link = link, onLinkTaken = onLinkTaken)
+            HomeScreen(graph, active, openUri = openUri, open = open?.takeIf { it.baseDomain == active.baseDomain }, onOpenTaken = onOpenTaken, link = link, onLinkTaken = onLinkTaken,
+                chatOpen = chatOpen, onChatTaken = onChatTaken)
         }
         null -> {
             val nav = rememberNavController()

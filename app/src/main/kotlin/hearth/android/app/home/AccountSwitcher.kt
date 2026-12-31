@@ -139,13 +139,13 @@ fun ModifyDomainsScreen(rows: List<AccountRow>, onBack: () -> Unit, onAttach: ()
                     Text("Sign in to another Hearth suite; each keeps its own mail, files and notes in this app.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Text("Detaching forgets an account on this phone only: its tokens (revoked at its login), its copy of the lists, its outbox and its notifications. Nothing on the suite changes.",
+            Text("Detaching forgets an account on this phone only: its tokens (revoked at its login), its copy of the lists, its outbox, its notifications and its chat on this phone (the messages kept here go with it). Nothing on the suite changes.",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
         }
     }
     confirm?.let { r ->
         ConfirmDialog("Detach ${r.baseDomain}?",
-            "This phone forgets ${r.address}: its tokens are revoked at login.${r.baseDomain}, and its copy of the lists, its unsent messages and its notifications are removed. Your mail, files and notes on ${r.baseDomain} stay as they are.",
+            "This phone forgets ${r.address}: its tokens are revoked at login.${r.baseDomain}, and its copy of the lists, its unsent messages, its notifications and its chat on this phone (with the chat messages kept here) are removed. Your mail, files and notes on ${r.baseDomain} stay as they are.",
             "Detach", onConfirm = { confirm = null; onDetach(r.baseDomain) }, onDismiss = { confirm = null }, destructive = true)
     }
 }

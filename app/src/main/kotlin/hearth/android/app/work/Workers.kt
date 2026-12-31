@@ -92,11 +92,20 @@ class BackgroundJobs(private val context: Context) {
         work.enqueueUniqueWork(POLL_NOW, ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<MailPollWorker>().setConstraints(online).build())
     }
 
-    fun cancelAll() { work.cancelUniqueWork(OUTBOX); work.cancelUniqueWork(POLL); work.cancelUniqueWork(POLL_NOW) }
+    /** Chat's background check (0.17.0): every 15 minutes while its notification switch is on; [on] false cancels it. */
+    fun scheduleChatPoll(on: Boolean) {
+        if (!on) { work.cancelUniqueWork(CHAT_POLL); return }
+        val request = PeriodicWorkRequestBuilder<ChatPollWorker>(15, TimeUnit.MINUTES).setConstraints(online)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES).build()
+        work.enqueueUniquePeriodicWork(CHAT_POLL, ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+
+    fun cancelAll() { work.cancelUniqueWork(OUTBOX); work.cancelUniqueWork(POLL); work.cancelUniqueWork(POLL_NOW); work.cancelUniqueWork(CHAT_POLL) }
 
     companion object {
         const val OUTBOX = "outbox"
         const val POLL = "mail-poll"
         const val POLL_NOW = "mail-poll-now"
+        const val CHAT_POLL = "chat-poll"
     }
 }

@@ -17,3 +17,5 @@ keystore.properties
 # Python (tools/)
 __pycache__/
 *.pyc
+# hearth-chat-core (tools/fetch-chat-core.sh): fetched, never committed
+third_party/maven/

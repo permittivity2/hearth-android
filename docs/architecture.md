@@ -37,8 +37,12 @@ person's data beyond what they download; every screen asks the API and shows its
   app `ContactsUploadWorker`): `PhoneContactsReader.readBook` (the merged ContactsContract with each contact's
   accounts), `PhoneSelection` (the preview, pure), the Room tables `phone_uploads` (lookup key -> UID + hash) and
   `upload_queue` (the confirmed preview, kept until sent), `PhoneUploader` (contacts-import batches of 100,
-  contacts-update for changes). **feature/chat** -- `ChatRepository`
-  (a stub over the index) and a screen that says what the suite offers.
+  contacts-update for changes). **feature/chat** (0.17.0) -- Hearth
+  Chat over hearth-chat-core's `.aar`: `ChatEngine` (the web client's engine in Kotlin: first use, the lock, sync, send,
+  groups, safety numbers, settings; one operation at a time on IO), `ChatSession` (one per account: the store in
+  `noBackupFilesDir`, `KeystoreSecret`, `AndroidBootId`, the phase the screens show, the lock's lifecycle),
+  `LiveConnection` (WebSocket + long poll with the web client's watchdog rule), `BackgroundCheck` (the locked-store
+  check), `ChatRoot` and the screens (`docs/chat.md`).
 - **app** -- `HearthGraph` (the object graph), `MainActivity` (onboarding or home by the auth state; the connect
   link from an Intent), `OnboardingScreen` (three ways in), `ConnectScreen`/`ConnectViewModel` (the sign-in steps),
   `HomeScreen` (the bottom bar from the index, the nested graphs), `SettingsScreen`/`AboutScreen`,
