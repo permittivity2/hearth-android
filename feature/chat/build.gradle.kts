@@ -45,6 +45,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.zxing.core)
+    // Save to password manager: the platform's Credential Manager (no password manager = the words are copied instead)
+    implementation("androidx.credentials:credentials:1.5.0")
     // the chat core (Rust, UniFFI) and the one thing it needs, both checked below
     implementation("com.silverliningsllc.hearth:hearth-chat-core:$chatCoreVersion@aar")
     implementation("net.java.dev.jna:jna:$jnaVersion@aar")

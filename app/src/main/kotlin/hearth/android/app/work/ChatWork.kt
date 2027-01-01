@@ -80,7 +80,9 @@ class ChatPollWorker(context: Context, params: WorkerParameters) : CoroutineWork
         var failed = false
         for (a in graph.accounts.value) {
             if (!a.sessions.isSignedIn || !a.tokensSafe) continue
-            val transport = HttpChatTransport(a.client().http, "https://api.${a.baseDomain}/api/v1/chat")
+            // a reset the check sees is only marked (it never opens or erases a store): the app erases and says so when it opens
+            val transport = HttpChatTransport(a.client().http, "https://api.${a.baseDomain}/api/v1/chat",
+                hearth.android.feature.chat.ResetWatch({ graph.chatMarks.epoch(a.baseDomain) }, { graph.chatMarks.setResetPending(a.baseDomain, true) }))
             // device removals still owed to the relay (a forget or a wipe while it could not be reached)
             if (graph.chatMarks.pendingRemovals(a.baseDomain).isNotEmpty()) runCatching { PendingRemovals.retry(graph.chatMarks, a.baseDomain, transport) }
             if (a.chatIfStarted?.isOpen == true) continue

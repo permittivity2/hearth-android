@@ -32,6 +32,8 @@ class HttpChatTransport(
     http: OkHttpClient,
     /** `https://api.<bd>/api/v1/chat` -- no slash at the end. */
     private val base: String,
+    /** Sees every answer and refusal for the chat reset (see [ResetWatch]); the background check has none. */
+    private val watch: ResetWatch? = null,
 ) : ChatTransport {
     @Volatile override var device: String? = null
     private val quick = http
@@ -49,7 +51,12 @@ class HttpChatTransport(
         }
         res.use {
             val text = it.body.string()
-            if (!it.isSuccessful) throw RelayWords.refine(ApiError.from(it.code, text), it.header("Retry-After"))
+            if (!it.isSuccessful) {
+                val err = RelayWords.refine(ApiError.from(it.code, text), it.header("Retry-After"))
+                watch?.refused(err)
+                throw err
+            }
+            watch?.answered(text)
             return text
         }
     }

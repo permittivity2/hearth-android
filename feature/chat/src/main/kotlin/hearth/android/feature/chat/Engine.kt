@@ -114,12 +114,11 @@ class ChatEngine(
     private suspend fun register(code: String? = null) {
         var me = getJ<Me>("state", "me")
         if (me == null) {
-            val body = buildJsonObject { put("label", label); put("kind", kind) }.toString()
-            val d = RecordJson.parseToJsonElement(api.call("POST", "/devices", body)).jsonObject
-            val id = d["device_id"]?.jsonPrimitive?.contentOrNull ?: throw ApiError(0, "the realm gave no device id")
-            me = Me(address = address, device_id = id, label = label, created = now())
+            val (id, epoch) = addDevice()
+            me = Me(address = address, device_id = id, label = label, created = now(), setup_epoch = epoch)
             putJ("state", "me", me)
             persist()
+            marks?.setEpoch(realm, epoch)
         }
         api.device = me.device_id
         marks?.setDevice(realm, me.device_id)
@@ -140,6 +139,39 @@ class ChatEngine(
         cursor = getJ<String>("state", "cursor") ?: ""
         marks?.setCursor(realm, cursor)
         pruneOwnStale()
+    }
+
+    /**
+     * The device-add of hearthd 0.147.0: read the realm's `reset_epoch` (`GET /devices` needs no device header), send it
+     * back as `setup_epoch`. A 409 `chat_reset_required` (a second reset in between) reads it again, once. A realm
+     * without the epoch (an older hearthd) answers none: nothing is sent and 0 is recorded. Answers the device id and
+     * the epoch recorded.
+     */
+    private suspend fun addDevice(): Pair<String, Int> {
+        var refused: ApiError? = null
+        repeat(2) {
+            val epoch = try { ResetRule.epochIn(api.call("GET", "/devices")) } catch (e: ApiError) { if (e.status == 0) throw e else null }
+            val body = buildJsonObject { put("label", label); put("kind", kind); if (epoch != null) put("setup_epoch", epoch) }.toString()
+            try {
+                val d = RecordJson.parseToJsonElement(api.call("POST", "/devices", body)).jsonObject
+                val id = d["device_id"]?.jsonPrimitive?.contentOrNull ?: throw ApiError(0, "the realm gave no device id")
+                return id to (ResetRule.epochIn(d.toString()) ?: epoch ?: 0)
+            } catch (e: ApiError) {
+                if (!ResetRule.isResetRequired(e)) throw e
+                refused = e
+            }
+        }
+        throw ChatProblem(refused?.message ?: ResetWords.OUT_OF_DATE)
+    }
+
+    /**
+     * After an unlock, for a device that thinks it is set up: does the relay still hold this account's chat identity?
+     * Only a plain 404 says no (anything else -- offline, a 5xx -- says nothing and is not a reset).
+     */
+    suspend fun serverForgotMe(): Boolean = run {
+        val me = getJ<Me>("state", "me")
+        if (me == null || !me.published) return@run false
+        try { api.call("GET", "/identity/" + enc(address)); false } catch (e: ApiError) { e.status == 404 } catch (e: Exception) { false }
     }
 
     /**
@@ -227,6 +259,7 @@ class ChatEngine(
         // the store erased itself: the device must leave the account too (sent by the session, retried until confirmed)
         marks?.let { m -> m.device(realm)?.let { PendingRemovals.add(m, realm, it) } }
         marks?.setDevice(realm, null)
+        marks?.setEpoch(realm, null)
         emit(ChatSignal.Wiped)
     }
 
@@ -863,6 +896,7 @@ class ChatEngine(
         runCatching { store.erase() }
         marks?.setDevice(realm, null)
         marks?.setCursor(realm, "")
+        marks?.setEpoch(realm, null)
         api.device = null
         id == null || id !in left
     }

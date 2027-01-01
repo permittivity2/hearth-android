@@ -69,6 +69,15 @@ interface ChatMarks {
     /** Devices of this phone "Forget chat" or a wipe could not yet remove on the relay: retried until it confirms. */
     fun pendingRemovals(realm: String): Set<String>
     fun setPendingRemovals(realm: String, ids: Set<String>)
+    /**
+     * The relay's `reset_epoch` this phone's chat was set up under (hearthd 0.147.0); null = no strict setup here (a
+     * store with none is the alpha's old format). Plain, like the rest: the relay knows it, it says nothing of any chat.
+     */
+    fun epoch(realm: String): Int?
+    fun setEpoch(realm: String, epoch: Int?)
+    /** A reset was found and the store erased; the reset screen stays until the person taps "Set up chat" (also across a restart). */
+    fun resetPending(realm: String): Boolean
+    fun setResetPending(realm: String, pending: Boolean)
 }
 
 class PrefsChatMarks(private val p: android.content.SharedPreferences) : ChatMarks {
@@ -83,6 +92,11 @@ class PrefsChatMarks(private val p: android.content.SharedPreferences) : ChatMar
         set(v) { p.edit().putBoolean("notify", v).apply() }
     override fun pendingRemovals(realm: String): Set<String> = p.getStringSet("$realm|pending-removal", emptySet())?.toSet() ?: emptySet()
     override fun setPendingRemovals(realm: String, ids: Set<String>) { p.edit().apply { if (ids.isEmpty()) remove("$realm|pending-removal") else putStringSet("$realm|pending-removal", ids) }.commit() }
+
+    override fun epoch(realm: String): Int? = if (p.contains("$realm|epoch")) p.getInt("$realm|epoch", 0) else null
+    override fun setEpoch(realm: String, epoch: Int?) { p.edit().apply { if (epoch == null) remove("$realm|epoch") else putInt("$realm|epoch", epoch) }.commit() }
+    override fun resetPending(realm: String) = p.getBoolean("$realm|reset-pending", false)
+    override fun setResetPending(realm: String, pending: Boolean) { p.edit().apply { if (pending) putBoolean("$realm|reset-pending", true) else remove("$realm|reset-pending") }.commit() }
 
     companion object { const val FILE = "hearth-chat-marks" }
 }

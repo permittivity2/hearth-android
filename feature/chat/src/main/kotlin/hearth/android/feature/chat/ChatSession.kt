@@ -6,6 +6,7 @@ import com.silverliningsllc.hearth.chat.core.ChatException
 import com.silverliningsllc.hearth.chat.core.ChatStore
 import com.silverliningsllc.hearth.chat.core.Passcode
 import com.silverliningsllc.hearth.chat.core.UnlockWindow
+import com.silverliningsllc.hearth.chat.core.wipeLocalChatStore
 import hearth.android.core.api.ApiError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,8 @@ sealed class ChatPhase {
     data class NeedsCode(val message: String) : ChatPhase()
     /** The store was changed outside the app (0.1.2): what it means, and the wait the store set. */
     data class Tampered(val reason: String) : ChatPhase()
+    /** The relay dumped every chat setup (hearthd 0.147.0) or this store is from before it: erased here; the person sets chat up again. */
+    data object Reset : ChatPhase()
     /** Chat cannot run on this phone at all (the sign-in tokens could not be kept encrypted). */
     data class Blocked(val message: String) : ChatPhase()
 }
@@ -72,6 +75,13 @@ class ChatSession(
     /** A sentence for the screen once (a wipe, a removed device ...). */
     val flash = MutableStateFlow<String?>(null)
 
+    /** True from the end of a strict setup until the person taps "Open chat" on the "Chat is ready" screen (step 3). */
+    val welcome = MutableStateFlow(false)
+    /** The words of a setup in progress: in memory only, never saved state; gone when the store is made or the screen is left for good. */
+    @Volatile var draft: StrictSetup? = null
+    /** The account's address as this phone knows it (the recovery sheet says "for <address>"). */
+    fun address(): String = addressOf().orEmpty()
+
     private var engineRef: ChatEngine? = null
     private var secret: KeystoreSecret? = null
     private var liveConn: LiveConnection? = null
@@ -102,7 +112,7 @@ class ChatSession(
         // 0.1.2: the window's session secret outside the store (per boot, Keystore-sealed), and the rollback floor
         runCatching { store.setSessionKeys(ChatFiles.sessionKeys(app, realm, address, bootId)) }
         runCatching { store.setRollbackFloor(floor) }
-        val transport = HttpChatTransport(http(), apiBase)
+        val transport = HttpChatTransport(http(), apiBase, ResetWatch({ marks.epoch(realm) }, ::onResetSignal))
         val e = ChatEngine(store, transport, address, defaultLabel, realm, marks, emit = ::onSignal)
         secret = s
         engineRef = e
@@ -120,6 +130,41 @@ class ChatSession(
         }
     }
 
+    /** The transport saw a newer reset epoch or a `chat_reset_required`: erase and show the reset screen (after whatever is running). */
+    private fun onResetSignal() { scope.launch { gate.withLock { resetInner() } } }
+
+    /**
+     * Erases this phone's chat completely: the core's wipe of the store file (any format), then the phone's own pieces
+     * the core cannot reach -- the Android Keystore key and its marker, the session key, the rollback floor -- and the
+     * plain marks (device, cursor, epoch, owed removals: the relay dumped the device anyway). Safe to run twice.
+     */
+    private fun eraseForReset() {
+        liveConn?.stop(); liveConn = null
+        engineRef?.close(); engineRef = null
+        secret = null
+        addressOf()?.takeIf { '@' in it }?.let { a ->
+            runCatching { wipeLocalChatStore(ChatFiles.store(app, realm, a).path) }
+            ChatFiles.erase(app, realm, a)
+        }
+        marks.setDevice(realm, null); marks.setCursor(realm, ""); marks.setEpoch(realm, null); marks.setPendingRemovals(realm, emptySet())
+        draft = null; welcome.value = false
+    }
+
+    private fun resetInner() {
+        if (_phase.value == ChatPhase.Reset) return
+        eraseForReset()
+        marks.setResetPending(realm, true)
+        flash.value = null
+        _phase.value = ChatPhase.Reset
+    }
+
+    /** "Set up chat" on the reset screen: on into the strict setup. */
+    suspend fun acceptReset() = gate.withLock {
+        marks.setResetPending(realm, false)
+        draft = null
+        arriveInner()
+    }
+
     private suspend fun rebuild() = gate.withLock {
         liveConn?.stop(); liveConn = null
         engineRef?.close(); engineRef = null
@@ -133,6 +178,12 @@ class ChatSession(
 
     private suspend fun arriveInner() {
         if (!tokensEncrypted()) { _phase.value = ChatPhase.Blocked(TOKENS_PLAIN); return }
+        // a reset found earlier (maybe by the background check, which cannot erase): erase now, say it, wait for the tap
+        if (marks.resetPending(realm)) { if (_phase.value != ChatPhase.Reset) { eraseForReset(); _phase.value = ChatPhase.Reset }; return }
+        // a store from before the strict release records no epoch: the alpha's old format, reset like the rest
+        addressOf()?.takeIf { '@' in it }?.let { a ->
+            if (ResetRule.oldFormat(ChatFiles.store(app, realm, a).exists(), marks.epoch(realm))) { resetInner(); return }
+        }
         val e = build() ?: run { _phase.value = ChatPhase.NoAddress; return }
         retryRemovals(e)
         try {
@@ -151,7 +202,7 @@ class ChatSession(
             if (!info.unlocked) {
                 val st = info.status
                 if (st != null && st.resumable && !info.manualLock) {
-                    try { e.resume(); registeredOrStop(e) ?: return; ready(); return }
+                    try { e.resume(); registeredOrStop(e) ?: return; if (!stillKnown(e)) return; ready(); return }
                     catch (x: ChatException) { if (tampered(x)) return /* else the passcode */ }
                     catch (x: Throwable) { registrationTrouble(e, x); return }
                 }
@@ -159,10 +210,18 @@ class ChatSession(
                 return
             }
             registeredOrStop(e) ?: return
+            if (!stillKnown(e)) return
             ready()
         } catch (x: Throwable) {
             _phase.value = ChatPhase.Failed(x.chatWords())
         }
+    }
+
+    /** Unlocked and registered: the relay must still hold this account's chat identity (a 404 = it was reset). */
+    private suspend fun stillKnown(e: ChatEngine): Boolean {
+        if (!e.serverForgotMe()) return true
+        resetInner()
+        return false
     }
 
     private fun ready() {
@@ -206,9 +265,11 @@ class ChatSession(
         e.label = label.trim().ifBlank { defaultLabel }.take(60)
         try {
             e.create(passcode, window, wipeAfter)
+            draft = null
+            welcome.value = true
         } catch (x: Throwable) {
             // the store is made; only the relay's half is missing (a code, the once-an-hour rule, no connection)
-            if (e.info().exists) { registrationTrouble(e, x); return }
+            if (e.info().exists) { draft = null; registrationTrouble(e, x); return }
             throw x
         }
         gate.withLock { ready() }
@@ -257,7 +318,7 @@ class ChatSession(
             if (e.info().unlocked || !e.isRegistered()) { registrationTrouble(e, x); return }
             throw x
         }
-        gate.withLock { ready() }
+        gate.withLock { if (stillKnown(e)) ready() }
     }
 
     /** "Lock now": the cached unlock goes too. */

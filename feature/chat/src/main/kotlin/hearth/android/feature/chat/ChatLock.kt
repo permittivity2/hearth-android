@@ -91,10 +91,17 @@ object CoreFacts {
     val alphaNotice: String by lazy { runCatching { com.silverliningsllc.hearth.chat.core.alphaNotice() }.getOrDefault(AlphaPage.NOTICE_FALLBACK) }
     val alphaLink: String by lazy { runCatching { com.silverliningsllc.hearth.chat.core.alphaLink() }.getOrDefault(AlphaPage.LINK_FALLBACK) }
     val version: String by lazy { runCatching { com.silverliningsllc.hearth.chat.core.coreVersion() }.getOrDefault("?") }
+    /** The core's normal form of typed words (any separators, any case, a scanned payload too); throws when they are not words of its list. */
+    fun normaliseWords(typed: String): String = com.silverliningsllc.hearth.chat.core.normalizePasscodeWords(typed)
+    /** Four fresh words from the core's generator (the OS's random source, rejection sampling). The app never makes words itself. */
+    fun generateWords(): List<String> = com.silverliningsllc.hearth.chat.core.generatePasscodeWords()
+    /** The recovery sheet's content, in the core's words (deck 9.2) and with its QR payload. */
+    fun sheet(words: List<String>, address: String, date: String): RecoverySheetData =
+        com.silverliningsllc.hearth.chat.core.recoverySheet(words, address, date).let { RecoverySheetData(it.title, it.words, it.wordsLine, it.qrPayload, it.warning, it.madeOn) }
     fun strengthBits(p: Passcode): Double = runCatching { com.silverliningsllc.hearth.chat.core.passcodeStrength(p) }.getOrDefault(0.0)
 }
 
-fun PasscodeKind.type(): PasscodeType = when (this) { PasscodeKind.PIN -> PasscodeType.PIN; PasscodeKind.PASSPHRASE -> PasscodeType.PASSPHRASE; PasscodeKind.ANIMALS -> PasscodeType.ANIMALS }
+fun PasscodeKind.type(): PasscodeType = when (this) { PasscodeKind.PIN -> PasscodeType.PIN; PasscodeKind.PASSPHRASE -> PasscodeType.PASSPHRASE; PasscodeKind.ANIMALS -> PasscodeType.ANIMALS; PasscodeKind.WORDS -> PasscodeType.WORDS }
 fun UnlockWindow.key(): String = when (this) { UnlockWindow.EVERY_OPEN -> "every-open"; UnlockWindow.DAILY -> "daily"; UnlockWindow.WEEKLY -> "weekly" }
 fun windowOf(key: String): UnlockWindow = when (key) { "daily" -> UnlockWindow.DAILY; "weekly" -> UnlockWindow.WEEKLY; else -> UnlockWindow.EVERY_OPEN }
 
@@ -117,6 +124,7 @@ class PasscodeEntryState(type: PasscodeType, val confirm: Boolean) {
     fun read(rules: Rules = CoreFacts.rules): Result<Passcode> {
         if (type == PasscodeType.ANIMALS && confirm && firstRound == null) return Result.failure(ChatProblem("Pick your animals, then confirm them."))
         problem(rules)?.let { return Result.failure(ChatProblem(it)) }
+        if (type == PasscodeType.WORDS) return if (WordsEntry.normalised(text, CoreFacts::normaliseWords) == null) Result.failure(ChatProblem(WordsEntry.NOT_WORDS)) else Result.success(passcode())
         if (confirm) when (type) {
             PasscodeType.ANIMALS -> if (firstRound != picks.toList()) return Result.failure(ChatProblem("The second pick was not the same animals in the same order. Pick them again."))
             else -> if (text != text2) return Result.failure(ChatProblem("The two ${if (type == PasscodeType.PIN) "PINs" else "passphrases"} are not the same."))
@@ -125,6 +133,7 @@ class PasscodeEntryState(type: PasscodeType, val confirm: Boolean) {
     }
 
     fun passcode(): Passcode = when (type) {
+        PasscodeType.WORDS -> Passcode.Words(WordsEntry.normalised(text, CoreFacts::normaliseWords) ?: text.trim())
         PasscodeType.PIN -> Passcode.Pin(text.trim())
         PasscodeType.PASSPHRASE -> Passcode.Passphrase(Normalizer.normalize(text, Normalizer.Form.NFC))
         PasscodeType.ANIMALS -> Passcode.Animals(Passcodes.indexes(firstRound ?: picks.toList(), CoreFacts.animals))
@@ -222,11 +231,18 @@ fun SecretField(value: String, onChange: (String) -> Unit, label: String, pin: B
 @Composable
 fun PasscodeEntry(state: PasscodeEntryState, max: Int = CoreFacts.rules.maxAnimals) {
     when (state.type) {
+        PasscodeType.WORDS -> {
+            SecretField(state.text, { state.text = it }, "Your four words", false, state.show, "words-entry")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { state.show = !state.show }) {
+                Checkbox(checked = state.show, onCheckedChange = { state.show = it }); Text("Show what I type")
+            }
+        }
         PasscodeType.ANIMALS -> {
+            val many = Passcodes.range(CoreFacts.rules.minAnimals, max)
             if (!state.confirm) {
-                AnimalGrid(state.picks, max, "Pick your ${CoreFacts.rules.minAnimals} to $max animals in order. The grid is shuffled every time.")
+                AnimalGrid(state.picks, max, "Pick your $many animals in order. The grid is shuffled every time.")
             } else if (state.firstRound == null) {
-                AnimalGrid(state.picks, max, "Pick ${CoreFacts.rules.minAnimals} to $max animals, in an order you will remember.", shuffleKey = "first")
+                AnimalGrid(state.picks, max, "Pick $many animals, in an order you will remember.", shuffleKey = "first")
                 OutlinedButton(onClick = {
                     val why = Passcodes.problem(PasscodeType.ANIMALS, "", state.picks.toList(), CoreFacts.rules, CoreFacts.animals)
                     if (why != null) state.error = why else { state.firstRound = state.picks.toList(); state.picks.clear(); state.error = null }
@@ -327,65 +343,12 @@ fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, text: String, tag: S
     }
 }
 
-/** First use: the passcode, the lock setting, the plain warning, this phone's name. */
-@Composable
-fun SetupScreen(session: ChatSession, existing: Boolean) {
-    val scope = rememberCoroutineScope()
-    val state = remember { PasscodeEntryState(PasscodeType.PIN, confirm = true) }
-    var window by remember { mutableStateOf("every-open") }
-    var wipe by remember { mutableIntStateOf(0) }
-    var ack by remember { mutableStateOf(false) }
-    var ackExisting by remember { mutableStateOf(false) }
-    var label by remember { mutableStateOf(session.defaultLabel) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp).testTag("chat-setup"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Set up chat on this phone", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-        Text("Chat is end-to-end encrypted: only the people in a conversation can read it. Nobody who runs ${session.realm}, its administrators included, can.")
-        Text("This phone keeps your messages encrypted with a passcode you choose now, mixed with a key this phone's secure hardware holds and will not give out. Each phone and browser you use is a device of its own.")
-        if (existing) WarningCard {
-            Text("Your account already has chat on another browser or app. Linking a new device to it comes in a later version: setting up here makes a new chat identity, and the people you chat with will see your safety number change. Your other chat devices are removed from your account: they stop getting messages, and what they hold cannot be read here.")
-            CheckRow(ackExisting, { ackExisting = it }, "I understand: start a new chat identity here", "ack-existing")
-        }
-        Text("Your passcode", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-        KindChooser(state)
-        PasscodeEntry(state)
-        StrengthLine(state)
-        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        WindowChooser(window) { window = it }
-        WipeChooser(wipe) { wipe = it }
-        WarningCard {
-            Text("If you forget this passcode, the messages on this phone are gone.", fontWeight = FontWeight.Bold)
-            Text("Hearth cannot recover them: the realm never has your passcode or your messages. A password reset does not bring them back.")
-            CheckRow(ack, { ack = it }, "I understand", "ack-forget")
-        }
-        OutlinedTextField(label, { label = it.take(60) }, label = { Text("Name of this phone (the people you chat with see it as one of your devices)") }, singleLine = true,
-            supportingText = { Text("The realm and everyone you chat with see this name. For example: ${session.modelHint.ifBlank { "My phone" }}") },
-            modifier = Modifier.fillMaxWidth().testTag("device-label"))
-        Button(enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("setup-go"), onClick = {
-            error = null
-            val p = state.read()
-            p.exceptionOrNull()?.let { error = it.message; if (it.message?.startsWith("The second pick") == true || it.message?.contains("are not the same") == true) state.reset(); return@Button }
-            if (!ack) { error = "Tick the box to say you understand that a forgotten passcode cannot be recovered."; return@Button }
-            if (existing && !ackExisting) { error = "Tick the box about your other chat device first."; return@Button }
-            busy = true
-            scope.launch {
-                try { session.create(p.getOrThrow(), windowOf(window), wipe.toUInt(), label) } catch (e: Throwable) { error = e.chatWords(); busy = false }
-            }
-        }) {
-            if (busy) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Setting up (a few seconds)…") }
-            else Text("Set the passcode and start chat")
-        }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-error").semantics { liveRegion = LiveRegionMode.Assertive }) }
-    }
-}
-
 /** The lock: the passcode of the kind set up; wrong ones wait longer and longer; "Forgot your passcode?". */
 @Composable
 fun LockScreen(session: ChatSession, info: ChatInfo) {
     val scope = rememberCoroutineScope()
     val st = info.status
-    val type = st?.kind?.type() ?: PasscodeType.PIN
+    val type = st?.kind?.type() ?: PasscodeType.WORDS
     val state = remember(type) { PasscodeEntryState(type, confirm = false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -404,7 +367,7 @@ fun LockScreen(session: ChatSession, info: ChatInfo) {
         Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(40.dp))
         Text("Chat is locked", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         Text(why, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-        Text(when (type) { PasscodeType.ANIMALS -> "Pick your animals in order."; PasscodeType.PIN -> "Type your PIN."; else -> "Type your passphrase." })
+        Text(when (type) { PasscodeType.ANIMALS -> "Pick your animals in order."; PasscodeType.WORDS -> "Type your four words."; PasscodeType.PIN -> "Type your PIN."; else -> "Type your passphrase." })
         PasscodeEntry(state)
         val waitWords = listOfNotNull(
             if (failed > 0) "$failed wrong passcode${if (failed == 1) "" else "s"} in a row." else null,
@@ -414,7 +377,7 @@ fun LockScreen(session: ChatSession, info: ChatInfo) {
         if (waitWords.isNotEmpty()) Text(waitWords, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("lock-wait").semantics { liveRegion = LiveRegionMode.Polite })
         Button(enabled = !busy && left <= 0, modifier = Modifier.fillMaxWidth().testTag("unlock"), onClick = {
             error = null
-            state.problem()?.let { error = it; return@Button }
+            state.read().exceptionOrNull()?.let { error = it.message; return@Button }
             busy = true
             scope.launch {
                 try {
@@ -432,11 +395,10 @@ fun LockScreen(session: ChatSession, info: ChatInfo) {
             }
         }) { if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Unlock") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("lock-error").semantics { liveRegion = LiveRegionMode.Assertive }) }
-        TextButton(onClick = { forgot = !forgot }) { Text("Forgot your passcode?") }
+        TextButton(onClick = { forgot = !forgot }, modifier = Modifier.testTag("forgot")) { Text("Lost your four words?") }
         if (forgot) {
-            Text("The passcode is not kept anywhere: not by the realm, not by this phone. Without it the messages stored here cannot be read. You can erase chat on this phone and set it up again: you start with no history here, and the people you chat with see your safety number change.",
-                style = MaterialTheme.typography.bodySmall)
-            Button(onClick = { confirmErase = true }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Erase chat on this phone and start over") }
+            Text(StrictCopy.LOST_BODY, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("lost-body"))
+            Button(onClick = { confirmErase = true }, modifier = Modifier.testTag("lost-start-again"), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text(StrictCopy.LOST_BUTTON) }
         }
     }
     if (confirmErase) EraseDialog(onConfirm = { confirmErase = false; scope.launch { session.forget() } }, onDismiss = { confirmErase = false })

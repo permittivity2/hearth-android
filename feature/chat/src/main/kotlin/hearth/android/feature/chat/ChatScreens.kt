@@ -166,6 +166,7 @@ fun ChatRoot(
         val live by session.live.collectAsState()
         val flash by session.flash.collectAsState()
         val ready = phase == ChatPhase.Ready
+        val welcome by session.welcome.collectAsState()
         val title = if (!ready && route != Route.Alpha) "Chat" else when (route) {
             Route.Alpha -> "Alpha"
             Route.Settings -> "Chat settings"
@@ -230,7 +231,8 @@ fun ChatRoot(
                     }
                     is ChatPhase.Setup -> SetupScreen(session, p.existing)
                     is ChatPhase.Locked -> LockScreen(session, p.info)
-                    ChatPhase.Ready -> ReadyScreens(session, route, live, ::go, ::back, ::home, suggest, notify)
+                    ChatPhase.Reset -> ResetScreen(session)
+                    ChatPhase.Ready -> if (welcome) ChatReadyScreen { session.welcome.value = false } else ReadyScreens(session, route, live, ::go, ::back, ::home, suggest, notify)
                 }
             }
         }
@@ -801,16 +803,16 @@ private fun SettingsScreen(session: ChatSession, e: ChatEngine, notify: ChatNoti
         Text("App lock", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
         val l = lock
         if (l != null) {
-            val kind = when (l.kind?.type()) { PasscodeType.PIN -> "a PIN"; PasscodeType.PASSPHRASE -> "a passphrase"; else -> "animals from the grid" }
+            val kind = when (l.kind?.type()) { PasscodeType.PIN -> "a PIN"; PasscodeType.PASSPHRASE -> "a passphrase"; PasscodeType.ANIMALS -> "animals from the grid"; else -> "your four words" }
             val win = when (l.window) { UnlockWindow.DAILY -> "once a day"; UnlockWindow.WEEKLY -> "once a week"; else -> "every time you open chat" }
-            Text("Your passcode is $kind; chat asks for it $win, and always after the phone restarts. " +
+            Text("Your chat key is $kind; chat asks for it $win, and always after the phone restarts. " +
                 if (l.wipeAfter > 0u) "After ${l.wipeAfter} wrong passcodes in a row, chat on this phone is erased." else "Wrong passcodes never erase anything: each wrong guess past ${CoreFacts.rules.freeAttempts} waits longer.")
         }
         if (editLock && l != null) LockSettingForm(e, l.window?.key() ?: "every-open", l.wipeAfter.toInt(), done = { st -> if (st != null) lock = st; editLock = false; saved = if (st != null) "The new lock setting is in place." else saved })
-        else if (changePass && l != null) ChangePasscodeForm(e, l.kind?.type() ?: PasscodeType.PIN, done = { ok -> changePass = false; if (ok) { lock = e.lockStatus(); saved = "The new passcode is in place." } })
+        else if (changePass && l != null) ChangePasscodeForm(e, session.address(), l.kind?.type() ?: PasscodeType.WORDS, done = { ok -> changePass = false; if (ok) { lock = e.lockStatus(); saved = "Your new four words are in place." } })
         else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { editLock = true }, modifier = Modifier.testTag("lock-setting")) { Text("Change the lock setting") }
-            OutlinedButton(onClick = { changePass = true }, modifier = Modifier.testTag("change-passcode")) { Text("Change the passcode") }
+            OutlinedButton(onClick = { changePass = true }, modifier = Modifier.testTag("change-passcode")) { Text("Make new words") }
             OutlinedButton(onClick = { scope.launch { session.lockNow() } }, modifier = Modifier.testTag("lock-now")) { Icon(Icons.Default.Lock, null, Modifier.size(16.dp)); Text(" Lock now") }
         }
         HorizontalDivider()
@@ -861,37 +863,33 @@ private fun LockSettingForm(e: ChatEngine, window0: String, wipe0: Int, done: (c
 }
 
 @Composable
-private fun ChangePasscodeForm(e: ChatEngine, kind: PasscodeType, done: (Boolean) -> Unit) {
+private fun ChangePasscodeForm(e: ChatEngine, address: String, kind: PasscodeType, done: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     val old = remember { PasscodeEntryState(kind, confirm = false) }
-    val new = remember { PasscodeEntryState(kind, confirm = true) }
+    val setup = remember { StrictSetup(CoreFacts.generateWords(), CoreFacts::normaliseWords) }
+    var step by remember { mutableStateOf(setup.step) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("change-passcode-form")) {
-        Text("Your messages stay as they are; only the passcode that opens them changes. Forgetting the new one loses the messages on this phone.", style = MaterialTheme.typography.bodySmall)
-        Text("Your current passcode", style = MaterialTheme.typography.titleSmall)
+        Text("Your messages stay as they are; only the key that opens them changes. Forgetting the new words loses the messages on this phone.", style = MaterialTheme.typography.bodySmall)
+        Text("Your current key", style = MaterialTheme.typography.titleSmall)
         PasscodeEntry(old)
-        Text("The new passcode", style = MaterialTheme.typography.titleSmall)
-        KindChooser(new)
-        PasscodeEntry(new)
-        StrengthLine(new)
-        Row {
-            Button(enabled = !busy, modifier = Modifier.testTag("change-save"), onClick = {
-                error = null
-                old.problem()?.let { error = "Your current passcode: $it"; return@Button }
-                val p = new.read()
-                p.exceptionOrNull()?.let { error = it.message; return@Button }
+        if (step == SetupStep.WORDS) WordsPanel(setup, address) { step = setup.step }
+        else ConfirmPanel(setup, busy, error, onBack = { setup.lookAgain(); step = setup.step; error = null }) {
+            error = null
+            old.read().let { r ->
+                val cur = r.getOrNull()
+                if (cur == null) { error = "Your current key: " + (r.exceptionOrNull()?.message ?: ""); return@let }
                 busy = true
                 scope.launch {
-                    runCatching { e.changePasscode(old.passcode(), p.getOrThrow()) }
+                    runCatching { e.changePasscode(cur, com.silverliningsllc.hearth.chat.core.Passcode.Words(setup.line)) }
                         .onSuccess { done(true) }
-                        .onFailure { x -> error = if (x is com.silverliningsllc.hearth.chat.core.ChatException.WrongPasscode) "That is not your current passcode." else x.chatWords(); old.reset() }
+                        .onFailure { x -> error = if (x is com.silverliningsllc.hearth.chat.core.ChatException.WrongPasscode) "That is not your current key." else x.chatWords(); old.reset(); setup.lookAgain(); step = setup.step }
                     busy = false
                 }
-            }) { Text("Save the new passcode") }
-            TextButton(onClick = { done(false) }) { Text("Cancel") }
+            }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) }
+        TextButton(onClick = { done(false) }) { Text("Cancel") }
     }
 }
 

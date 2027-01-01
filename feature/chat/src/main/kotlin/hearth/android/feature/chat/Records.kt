@@ -22,6 +22,8 @@ internal data class Me(
     val identity: String? = null,
     /** 0.1.1: the account's stale devices (left over from before this identity) removed on the relay; retried at each start until done */
     val stale_pruned: Boolean = false,
+    /** hearthd 0.147.0: the relay's `reset_epoch` this device was set up under (the same number is in the plain marks). */
+    val setup_epoch: Int? = null,
 )
 
 @Serializable

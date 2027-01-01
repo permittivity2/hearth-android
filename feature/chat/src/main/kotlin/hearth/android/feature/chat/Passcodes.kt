@@ -9,7 +9,7 @@ import java.text.Normalizer
  * (`passcodeRules()`); the store enforces them itself, this only says in words what to fix before asking it.
  * Pure Kotlin: the JVM tests drive it without the native library.
  */
-enum class PasscodeType { PIN, PASSPHRASE, ANIMALS }
+enum class PasscodeType { PIN, PASSPHRASE, ANIMALS, WORDS }
 
 /** The minimums (the core's `PasscodeRules`, copied so the screens and the tests need no native call to read them). */
 data class Rules(val minPin: Int, val minPassphrase: Int, val minAnimals: Int, val maxAnimals: Int, val freeAttempts: Int = 4, val minWipeAfter: Int = 3) {
@@ -22,6 +22,8 @@ data class Rules(val minPin: Int, val minPassphrase: Int, val minAnimals: Int, v
 object Passcodes {
     /** What the person must fix, in words, or null when the store will take it. */
     fun problem(type: PasscodeType, text: String, picks: List<String>, rules: Rules, animals: List<String>): String? = when (type) {
+        // the core's own check (its list, its shape) runs where the words are read (PasscodeEntryState); here only "nothing typed"
+        PasscodeType.WORDS -> if (text.isBlank()) "Type your four words." else null
         PasscodeType.PIN -> when {
             !text.all { it in '0'..'9' } -> "A PIN is digits only."
             text.length < rules.minPin -> "A PIN has at least ${rules.minPin} digits."
@@ -42,6 +44,8 @@ object Passcodes {
 
     /** The kinds as the setup offers them, each with its hint. */
     fun words(type: PasscodeType, rules: Rules): Pair<String, String> = when (type) {
+        PasscodeType.WORDS -> "Four words" to "the four words Hearth made for you"
+
         PasscodeType.PIN -> "PIN" to "${rules.minPin} or more digits"
         PasscodeType.PASSPHRASE -> "Passphrase" to "${rules.minPassphrase} or more characters; a few unrelated words are easy to remember"
         PasscodeType.ANIMALS -> "Animals" to "${rules.minAnimals} to ${rules.maxAnimals} animals from a grid, in order"
@@ -66,7 +70,9 @@ object Passcodes {
     }
 
     /** "3 of 7 to 10 chosen": what the grid says (and TalkBack reads) about the picks while they are hidden. */
-    fun countWords(n: Int, min: Int, max: Int): String = if (n == 0) "No animals chosen yet" else "$n of $min to $max chosen"
+    fun countWords(n: Int, min: Int, max: Int): String = if (n == 0) "No animals chosen yet" else "$n of ${range(min, max)} chosen"
+    /** "10" when the rule is exactly ten (the strict rule), else "7 to 10". */
+    fun range(min: Int, max: Int): String = if (min == max) "$min" else "$min to $max"
 
     /** The line above the grid: the count, or -- only with "Show my picks" -- the picks in order. */
     fun picksLine(picks: List<String>, show: Boolean, min: Int, max: Int): String =
