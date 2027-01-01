@@ -55,20 +55,18 @@ class ChatScreenshotsTest {
             val me = "ann-$tag-$run@example.com"
             val bob = Dev("bob-$tag-$run@example.com", base, run).also { d -> cleanups.add { d.cleanup() } }
             val cat = Dev("cat-$tag-$run@example.com", base, run).also { d -> cleanups.add { d.cleanup() } }
-            runBlocking { bob.engine.create(Passcode.Pin("731406"), UnlockWindow.DAILY, 0u); cat.engine.create(Passcode.Pin("731407"), UnlockWindow.DAILY, 0u) }
+            runBlocking { bob.engine.create(TW.words(2), UnlockWindow.DAILY, 0u); cat.engine.create(TW.words(3), UnlockWindow.DAILY, 0u) }
             val s = ChatSession(RelayRig.context, "example.com", addressOf = { me }, http = { RelayRig.http(me) }, marks = MemMarksA(), apiBase = base, liveUrl = "ws://127.0.0.1:1/api/live")
             cleanups.add { s.close(); ChatFiles.erase(RelayRig.context, "example.com", me) }
             compose.runOnUiThread { darkState.value = dark; sessionState.value = s }
             waitTag("chat-setup"); shot("$tag-01-setup")
-            compose.onNodeWithTag("kind-animals").performScrollTo().performClick()
-            waitTag("animal-grid")
-            for (a in listOf("owl", "frog", "lion")) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
-            compose.onNodeWithTag("animal-grid").performScrollTo(); shot("$tag-02-animal-grid")
-            compose.onNodeWithTag("kind-pin").performScrollTo().performClick()
-            compose.onNodeWithTag("passcode-1").performScrollTo().performTextInput("402917")
-            compose.onNodeWithTag("passcode-2").performScrollTo().performTextInput("402917")
-            compose.onNodeWithTag("ack-forget").performScrollTo().performClick()
-            compose.onNodeWithTag("setup-go").performScrollTo().performClick()
+            val words = compose.shownWords()
+            compose.onNodeWithTag("words-saved").performScrollTo().performClick()
+            waitTag("confirm-words"); shot("$tag-02-type-them-once")
+            compose.onNodeWithTag("confirm-words").performTextInput(words)
+            compose.onNodeWithTag("confirm-go").performScrollTo().performClick()
+            waitTag("chat-ready", 60_000); shot("$tag-02b-ready")
+            compose.onNodeWithTag("ready-open").performClick()
             waitTag("chat-new"); shot("$tag-03-empty-list")
             // a chat with bob (a request on his side), a group with bob and cat; messages, a reply, a reaction
             val gid = runBlocking { s.engine!!.newConversation(listOf(bob.address)) }
@@ -100,8 +98,8 @@ class ChatScreenshotsTest {
             repeat(3) { compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() } }
             waitTag("chat-settings"); compose.onNodeWithTag("chat-settings").performClick(); waitTag("chat-settings-page"); shot("$tag-10-settings")
             compose.onNodeWithTag("lock-now").performScrollTo().performClick(); waitTag("chat-lock")
-            compose.onNodeWithTag("passcode-1").performTextInput("111111"); compose.onNodeWithTag("unlock").performClick(); waitTag("lock-error"); shot("$tag-11-lock-wrong")
-            compose.onNodeWithTag("passcode-1").performTextInput("402917"); compose.onNodeWithTag("unlock").performClick()
+            compose.onNodeWithTag("words-entry").performTextInput(TW.text(9)); compose.onNodeWithTag("unlock").performClick(); waitTag("lock-error"); shot("$tag-11-lock-wrong")
+            compose.onNodeWithTag("words-entry").performTextInput(words); compose.onNodeWithTag("unlock").performClick()
             compose.waitUntil(30_000) { compose.onAllNodesWithTag("chat-lock").fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag("alpha-link").performClick(); waitTag("alpha-page"); shot("$tag-12-alpha")
             compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }

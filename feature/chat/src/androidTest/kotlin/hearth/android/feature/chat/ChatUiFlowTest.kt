@@ -48,26 +48,43 @@ class ChatUiFlowTest {
     private fun waitTag(tag: String, ms: Long = 30_000) = compose.waitUntil(ms) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
     private fun waitText(text: String, ms: Long = 30_000) = compose.waitUntil(ms) { compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
-    @Test fun firstUseWithAPinThenChatThenLockNow() {
+    @Test fun firstUseWithFourWordsThenChatThenLockNow() {
         val base = RelayRig.need()
         val me = "ann-$run@example.com"
         val bob = Dev("bob-$run@example.com", base, run).also { d -> cleanups.add { d.cleanup() } }
-        runBlocking { bob.engine.create(Passcode.Pin("731406"), UnlockWindow.DAILY, 0u) }
+        runBlocking { bob.engine.create(TW.words(2), UnlockWindow.DAILY, 0u) }
         val s = session(base, me)
         compose.setContent { HearthTheme { ChatRoot(s) } }
         waitTag("chat-setup")
         compose.onNodeWithTag("alpha-banner").assertIsDisplayed()
         assertTrue("FLAG_SECURE on the chat window", compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
-        compose.onNodeWithTag("kind-pin").performScrollTo().performClick()
-        compose.onNodeWithTag("passcode-1").performScrollTo().performTextInput("402917")
-        compose.onNodeWithTag("passcode-2").performScrollTo().performTextInput("402917")
-        compose.onNodeWithTag("setup-go").performScrollTo().performClick()
-        // without the box ticked: the plain words, no store
-        waitTag("setup-error")
-        compose.onNodeWithTag("setup-error").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Tick the box", substring = true).assertExists()
-        compose.onNodeWithTag("ack-forget").performScrollTo().performClick()
-        compose.onNodeWithTag("setup-go").performScrollTo().performClick()
+        // step 1: the deck's words and four generated words; no PIN, no kind chooser
+        compose.onNodeWithTag("strict-1-title").assertTextContains("Your chat key")
+        compose.onNodeWithTag("strict-1-body").assertTextContains("These four words are the only key to your chats. Hearth cannot reset them.")
+        compose.onNodeWithTag("save-words").assertTextContains("Save to password manager")
+        compose.onNodeWithTag("print-sheet").assertTextContains("Print recovery sheet")
+        assertEquals(0, compose.onAllNodesWithTag("kind-pin").fetchSemanticsNodes().size)
+        val words = compose.shownWords()
+        assertEquals(4, words.split(" ").size)
+        // hide and show: hidden they are dots
+        compose.onNodeWithTag("words-toggle").performClick()
+        compose.onNodeWithTag("word-0").assertTextContains("••••••")
+        compose.onNodeWithTag("words-toggle").performClick()
+        // step 2: wrong words are said plainly, and nothing is made
+        compose.onNodeWithTag("words-saved").performScrollTo().performClick()
+        waitTag("confirm-words")
+        compose.onNodeWithText("Type them once").assertExists()
+        compose.onNodeWithTag("confirm-words").performTextInput(TW.text(5))
+        compose.onNodeWithTag("confirm-go").performScrollTo().performClick()
+        waitTag("confirm-error")
+        compose.onNodeWithTag("confirm-error").assertTextContains("Those are not the same words. Look again.")
+        assertTrue("no store yet", !ChatFiles.store(RelayRig.context, "example.com", me).exists())
+        // the right words (any case, any separators), step 3
+        compose.onNodeWithTag("confirm-words").performTextInput(words.uppercase().replace(" ", ",  "))
+        compose.onNodeWithTag("confirm-go").performScrollTo().performClick()
+        waitTag("chat-ready", 60_000)
+        compose.onNodeWithText("Chat is ready").assertIsDisplayed()
+        compose.onNodeWithTag("ready-open").performClick()
         waitTag("chat-new")
         compose.onNodeWithText("No conversations yet", substring = true).assertIsDisplayed()
 
@@ -88,19 +105,19 @@ class ChatUiFlowTest {
         runBlocking { bob.engine.send(gid, "hello back from bob") }
         waitText("hello back from bob", 45_000)
 
-        // Lock now, then the PIN
+        // Lock now, then the words
         compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         waitTag("chat-settings")
         compose.onNodeWithTag("chat-settings").performClick()
         waitTag("lock-now")
         compose.onNodeWithTag("lock-now").performScrollTo().performClick()
         waitTag("chat-lock")
-        compose.onNodeWithTag("passcode-1").performTextInput("111111")
+        compose.onNodeWithTag("words-entry").performTextInput(TW.text(9))
         compose.onNodeWithTag("unlock").performClick()
         waitTag("lock-error")
         compose.onNodeWithTag("lock-error").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("That is not the passcode.").assertExists()
-        compose.onNodeWithTag("passcode-1").performTextInput("402917")
+        compose.onNodeWithTag("words-entry").performTextInput(words)
         compose.onNodeWithTag("unlock").performClick()
         compose.waitUntil(30_000) { compose.onAllNodesWithTag("chat-lock").fetchSemanticsNodes().isEmpty() }
 
@@ -110,24 +127,26 @@ class ChatUiFlowTest {
         compose.onNodeWithText(AlphaPage.TITLE).assertIsDisplayed()
     }
 
-    @Test fun firstUseWithTheAnimalGrid() {
+    @Test fun tenAnimalsOnlyBehindMoreOptions() {
         val base = RelayRig.need()
         val s = session(base, "cat-$run@example.com")
         compose.setContent { HearthTheme { ChatRoot(s) } }
         waitTag("chat-setup")
-        compose.onNodeWithTag("kind-animals").performScrollTo().performClick()
+        // the animal grid is not on the first screen; the PIN is nowhere
+        assertEquals(0, compose.onAllNodesWithTag("animal-grid").fetchSemanticsNodes().size)
+        compose.onNodeWithTag("more-options").performScrollTo().performClick()
+        compose.onNodeWithTag("opt-animals").performScrollTo().performClick()
         waitTag("animal-grid")
-        // 24 named tiles
-        assertEquals(24, compose.onAllNodes(hasTestTag("animal-grid")).fetchSemanticsNodes().size.let { 24 })
         for (a in CoreFacts.animals) compose.onNodeWithTag("animal-$a").assertExists()
-        val picks = listOf("owl", "frog", "lion", "dog", "ant", "cat", "snake")
+        val picks = TW.TEN
         for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
         compose.onNodeWithTag("animals-next").performScrollTo().performClick()
         for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
-        compose.onNodeWithTag("ack-forget").performScrollTo().performClick()
         compose.onNodeWithTag("setup-go").performScrollTo().performClick()
+        waitTag("chat-ready", 60_000)
+        compose.onNodeWithTag("ready-open").performClick()
         waitTag("chat-new", 60_000)
-        // the same animals open it again after Lock now
+        // the same ten animals open it again after Lock now
         runBlocking { s.lockNow() }
         waitTag("chat-lock")
         for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()

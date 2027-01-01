@@ -1,8 +1,13 @@
 package hearth.android.feature.chat
 
 import hearth.android.core.api.ApiError
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /**
  * The chat reset of the strict release (hearthd 0.147.0, design D.5 REPLACED): every alpha account's chat setup was
@@ -51,4 +56,29 @@ object ResetWords {
     const val BUTTON = "Set up chat"
     /** The relay's sentence for a client that does not send `setup_epoch` (an app from before this release). */
     const val OUT_OF_DATE = "This version of chat is out of date: update the app, then set chat up again."
+}
+
+/**
+ * The device-add of hearthd 0.147.0: read the realm's `reset_epoch` (`GET /devices` needs no device header), send it
+ * back as `setup_epoch`. A 409 `chat_reset_required` (a second reset in between) reads it again, once. A realm
+ * without the epoch (an older hearthd) answers none: nothing is sent and 0 is recorded. Answers the device id and
+ * the epoch recorded. Pure over [ChatTransport]: the JVM tests drive it with a mock relay.
+ */
+object DeviceAdd {
+    suspend fun add(api: ChatTransport, label: String, kind: String): Pair<String, Int> {
+        var refused: ApiError? = null
+        repeat(2) {
+            val epoch = try { ResetRule.epochIn(api.call("GET", "/devices")) } catch (e: ApiError) { if (e.status == 0) throw e else null }
+            val body = buildJsonObject { put("label", label); put("kind", kind); if (epoch != null) put("setup_epoch", epoch) }.toString()
+            try {
+                val answer = api.call("POST", "/devices", body)
+                val id = Json.parseToJsonElement(answer).jsonObject["device_id"]?.jsonPrimitive?.contentOrNull ?: throw ApiError(0, "the realm gave no device id")
+                return id to (ResetRule.epochIn(answer) ?: epoch ?: 0)
+            } catch (e: ApiError) {
+                if (!ResetRule.isResetRequired(e)) throw e
+                refused = e
+            }
+        }
+        throw ChatProblem(refused?.message ?: ResetWords.OUT_OF_DATE)
+    }
 }

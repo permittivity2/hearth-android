@@ -99,4 +99,20 @@ class MemMarksA : ChatMarks {
     private val pending = HashMap<String, Set<String>>()
     override fun pendingRemovals(realm: String) = pending[realm] ?: emptySet()
     override fun setPendingRemovals(realm: String, ids: Set<String>) { pending[realm] = ids }
+    private val epochs = HashMap<String, Int>(); private val resets = HashSet<String>()
+    override fun epoch(realm: String): Int? = epochs[realm]
+    override fun setEpoch(realm: String, epoch: Int?) { if (epoch == null) epochs.remove(realm) else epochs[realm] = epoch }
+    override fun resetPending(realm: String) = realm in resets
+    override fun setResetPending(realm: String, pending: Boolean) { if (pending) resets.add(realm) else resets.remove(realm) }
+}
+
+/** Deterministic passcodes of four words of the core's list for the tests (the app itself only ever uses generated ones). */
+object TW {
+    private val list by lazy { com.silverliningsllc.hearth.chat.core.passcodeWordlist() }
+    fun text(seed: Int): String = (0 until 4).joinToString(" ") { list[(seed * 1931 + it * 1013 + 7) % list.size] }
+    fun words(seed: Int) = com.silverliningsllc.hearth.chat.core.Passcode.Words(text(seed))
+    /** Ten animals in a fixed order: the only animal passcode the strict rule accepts. */
+    fun tenAnimals(): com.silverliningsllc.hearth.chat.core.Passcode.Animals =
+        com.silverliningsllc.hearth.chat.core.Passcode.Animals(Passcodes.indexes(TEN, CoreFacts.animals))
+    val TEN = listOf("owl", "frog", "lion", "dog", "ant", "cat", "snake", "camel-spider", "octopus", "raccoon")
 }

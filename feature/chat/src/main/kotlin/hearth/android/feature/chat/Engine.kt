@@ -141,28 +141,7 @@ class ChatEngine(
         pruneOwnStale()
     }
 
-    /**
-     * The device-add of hearthd 0.147.0: read the realm's `reset_epoch` (`GET /devices` needs no device header), send it
-     * back as `setup_epoch`. A 409 `chat_reset_required` (a second reset in between) reads it again, once. A realm
-     * without the epoch (an older hearthd) answers none: nothing is sent and 0 is recorded. Answers the device id and
-     * the epoch recorded.
-     */
-    private suspend fun addDevice(): Pair<String, Int> {
-        var refused: ApiError? = null
-        repeat(2) {
-            val epoch = try { ResetRule.epochIn(api.call("GET", "/devices")) } catch (e: ApiError) { if (e.status == 0) throw e else null }
-            val body = buildJsonObject { put("label", label); put("kind", kind); if (epoch != null) put("setup_epoch", epoch) }.toString()
-            try {
-                val d = RecordJson.parseToJsonElement(api.call("POST", "/devices", body)).jsonObject
-                val id = d["device_id"]?.jsonPrimitive?.contentOrNull ?: throw ApiError(0, "the realm gave no device id")
-                return id to (ResetRule.epochIn(d.toString()) ?: epoch ?: 0)
-            } catch (e: ApiError) {
-                if (!ResetRule.isResetRequired(e)) throw e
-                refused = e
-            }
-        }
-        throw ChatProblem(refused?.message ?: ResetWords.OUT_OF_DATE)
-    }
+    private suspend fun addDevice(): Pair<String, Int> = DeviceAdd.add(api, label, kind)
 
     /**
      * After an unlock, for a device that thinks it is set up: does the relay still hold this account's chat identity?

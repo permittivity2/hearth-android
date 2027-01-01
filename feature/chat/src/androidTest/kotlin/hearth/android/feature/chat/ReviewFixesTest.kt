@@ -81,7 +81,7 @@ class ReviewFixesTest {
             marks = marks, apiBase = base, liveUrl = "ws://127.0.0.1:1/api/live")
         cleanups.add { s.close(); ChatFiles.erase(RelayRig.context, "example.com", me) }
         s.start(); waitPhase(s) { it is ChatPhase.Setup }
-        s.create(Passcode.Pin("402917"), UnlockWindow.EVERY_OPEN, 0u, "test")
+        s.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u, "test")
         val id = marks.device("example.com")!!
         down = true
         assertFalse("the relay did not confirm", s.forget())
@@ -101,7 +101,7 @@ class ReviewFixesTest {
     @Test fun aGoneKeyIsSaidAndNeverCounted() = runBlocking {
         val base = RelayRig.need()
         val d = Dev("cat-$run@example.com", base, run).also { cleanups.add { it.cleanup() } }
-        val pin = Passcode.Pin("402917")
+        val pin = TW.words(1)
         d.engine.create(pin, UnlockWindow.EVERY_OPEN, 5u)
         d.engine.lockSoft()
         assertTrue("the marker was written when the key was made", d.marker.exists())

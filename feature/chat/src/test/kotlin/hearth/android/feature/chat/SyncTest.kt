@@ -20,6 +20,11 @@ class MemMarks : ChatMarks {
     val pending = HashMap<String, Set<String>>()
     override fun pendingRemovals(realm: String) = pending[realm] ?: emptySet()
     override fun setPendingRemovals(realm: String, ids: Set<String>) { pending[realm] = ids }
+    val epochs = HashMap<String, Int>(); val resets = HashSet<String>()
+    override fun epoch(realm: String): Int? = epochs[realm]
+    override fun setEpoch(realm: String, epoch: Int?) { if (epoch == null) epochs.remove(realm) else epochs[realm] = epoch }
+    override fun resetPending(realm: String) = realm in resets
+    override fun setResetPending(realm: String, pending: Boolean) { if (pending) resets.add(realm) else resets.remove(realm) }
 }
 
 /** A relay that answers from a script and records every call. */

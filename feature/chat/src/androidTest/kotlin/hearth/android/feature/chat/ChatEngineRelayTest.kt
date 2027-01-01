@@ -36,9 +36,9 @@ class ChatEngineRelayTest {
         val base = RelayRig.need()
         val canary = "HEARTH-PLAINTEXT-CANARY-android-$run"
         val ann = dev("ann", base); val bob = dev("bob", base); val cat = dev("cat", base)
-        val annPin = Passcode.Pin("402917")
-        val bobPhrase = Passcode.Passphrase("correct horse battery staple")
-        val catAnimals = Passcode.Animals(Passcodes.indexes(listOf("owl", "frog", "lion", "dog", "ant", "cat", "snake"), CoreFacts.animals))
+        val annPin = TW.words(1)
+        val bobPhrase = TW.words(4)
+        val catAnimals = TW.tenAnimals()
         ann.engine.create(annPin, UnlockWindow.EVERY_OPEN, 0u)
         bob.engine.create(bobPhrase, UnlockWindow.DAILY, 0u)
         cat.engine.create(catAnimals, UnlockWindow.WEEKLY, 5u)
@@ -117,7 +117,7 @@ class ChatEngineRelayTest {
         assertFalse(ann.engine.info().unlocked)
         val noResume = runCatching { ann.engine.resume() }.exceptionOrNull()
         assertTrue("every open: no resume ($noResume)", noResume is ChatException)
-        val wrong = runCatching { ann.engine.unlock(Passcode.Pin("111111")) }.exceptionOrNull()
+        val wrong = runCatching { ann.engine.unlock(TW.words(9)) }.exceptionOrNull()
         assertTrue(wrong is ChatException.WrongPasscode && wrong.failed == 1u)
         ann.engine.unlock(annPin)
         assertTrue(ann.engine.info().unlocked)
@@ -137,8 +137,8 @@ class ChatEngineRelayTest {
         assertTrue("the earlier messages came back from the store", bob.engine.thread(gid)!!.messages.any { it.text == "hello bob $canary" })
 
         // the passcode changed (the old one checked, the data kept): ann's PIN becomes a passphrase
-        val annPhrase = Passcode.Passphrase("seven lucky green kites")
-        assertTrue(runCatching { ann.engine.changePasscode(Passcode.Pin("000000"), annPhrase) }.exceptionOrNull() is ChatException.WrongPasscode)
+        val annPhrase = TW.words(5)
+        assertTrue(runCatching { ann.engine.changePasscode(TW.words(8), annPhrase) }.exceptionOrNull() is ChatException.WrongPasscode)
         ann.engine.changePasscode(annPin, annPhrase)
         ann.engine.lockSoft()
         assertTrue(runCatching { ann.engine.unlock(annPin) }.exceptionOrNull() is ChatException)
@@ -211,9 +211,9 @@ class ChatEngineRelayTest {
         val base = RelayRig.need()
         val ann1 = dev("ann4", base)
         val bob = dev("bob4", base)
-        val pin = Passcode.Pin("402917")
+        val pin = TW.words(1)
         ann1.engine.create(pin, UnlockWindow.EVERY_OPEN, 0u)
-        bob.engine.create(Passcode.Pin("731406"), UnlockWindow.EVERY_OPEN, 0u)
+        bob.engine.create(TW.words(2), UnlockWindow.EVERY_OPEN, 0u)
         val old = bob.engine.newConversation(listOf(ann1.address))
         ann1.engine.sync(); ann1.engine.answerRequest(old, "accept")
         bob.engine.send(old, "before the re-setup")
@@ -263,7 +263,7 @@ class ChatEngineRelayTest {
     @Test fun anUnknownAddressIsSaidPlainly() = runBlocking {
         val base = RelayRig.need()
         val ann = dev("ann2", base)
-        ann.engine.create(Passcode.Pin("402917"), UnlockWindow.EVERY_OPEN, 0u)
+        ann.engine.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u)
         val e = runCatching { ann.engine.newConversation(listOf("nobody-$run@example.com")) }.exceptionOrNull()
         assertTrue(e is ChatProblem)
         assertTrue(e!!.message!!.contains("no one there can be reached by chat"))
@@ -274,11 +274,11 @@ class ChatEngineRelayTest {
     @Test fun wipeAfterFiveWrongPasscodes() = runBlocking {
         val base = RelayRig.need()
         val ann = dev("ann3", base)
-        ann.engine.create(Passcode.Pin("402917"), UnlockWindow.EVERY_OPEN, 5u)
+        ann.engine.create(TW.words(1), UnlockWindow.EVERY_OPEN, 5u)
         ann.engine.lockSoft()
         var wiped = false
         for (i in 1..12) {
-            val e = runCatching { ann.engine.unlock(Passcode.Pin("11111$i".take(6))) }.exceptionOrNull()
+            val e = runCatching { ann.engine.unlock(TW.words(100 + i)) }.exceptionOrNull()
             if (e is ChatException.Wiped || !ann.engine.info().exists) { wiped = true; break }
             if (e is ChatException.WrongPasscode && e.retryInMs > 0u) delay(e.retryInMs.toLong().coerceAtMost(200))
             if (e is ChatException.TooSoon) { /* the delay: the test does not wait it out */ break }

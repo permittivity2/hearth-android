@@ -40,17 +40,19 @@ class CodeScreenTest {
         cleanups.add { s.close(); ChatFiles.erase(RelayRig.context, "example.com", me) }
         compose.setContent { HearthTheme { ChatRoot(s) } }
         waitTag("chat-setup")
-        compose.onNodeWithTag("kind-pin").performScrollTo().performClick()
-        compose.onNodeWithTag("passcode-1").performScrollTo().performTextInput("402917")
-        compose.onNodeWithTag("passcode-2").performScrollTo().performTextInput("402917")
-        compose.onNodeWithTag("ack-forget").performScrollTo().performClick()
-        compose.onNodeWithTag("setup-go").performScrollTo().performClick()
+        val words = compose.shownWords()
+        compose.onNodeWithTag("words-saved").performScrollTo().performClick()
+        waitTag("confirm-words")
+        compose.onNodeWithTag("confirm-words").performTextInput(words)
+        compose.onNodeWithTag("confirm-go").performScrollTo().performClick()
         waitTag("code-screen")
         compose.onNodeWithTag("code-input").performTextInput("000000")
         compose.onNodeWithTag("code-go").performClick()
         waitTag("code-error")
         compose.onNodeWithTag("code-input").performTextInput("123456")
         compose.onNodeWithTag("code-go").performClick()
+        waitTag("chat-ready", 60_000)
+        compose.onNodeWithTag("ready-open").performClick()
         waitTag("chat-new")
     }
 }

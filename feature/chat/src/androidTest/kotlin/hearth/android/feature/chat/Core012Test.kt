@@ -37,7 +37,7 @@ class Core012Test {
         val d = dev("ann", base)
         var t = 1_000_000L
         d.store.setSessionKeys(keys(d, { t }))
-        val pin = Passcode.Pin("402917")
+        val pin = TW.words(1)
         d.engine.create(pin, UnlockWindow.DAILY, 0u)
         assertTrue(File(d.file.path + ".session").exists())
         // the process dies: a new store object over the same file, the same boot
@@ -67,7 +67,7 @@ class Core012Test {
         val ffile = File(d.file.path + ".floor").also { files.add(it) }
         val fbox = KeystoreBox(d.alias + "-floor", unlockedDeviceRequired = false).also { boxes.add(it) }
         d.store.setRollbackFloor(AndroidRollbackFloor(ffile, fbox))
-        val pin = Passcode.Pin("402917")
+        val pin = TW.words(1)
         d.engine.create(pin, UnlockWindow.EVERY_OPEN, 0u)
         val old = File(d.file.path + ".copy").also { files.add(it) }
         d.store.flush(); d.file.copyTo(old, overwrite = true)
@@ -86,7 +86,7 @@ class Core012Test {
     @Test fun aReplacedWelcomeWaitsForThePerson() = runBlocking {
         val base = RelayRig.need()
         val ann = dev("ann2", base); val bob = dev("bob2", base); val cat = dev("cat2", base)
-        for (d in listOf(ann, bob, cat)) d.engine.create(Passcode.Pin("402917"), UnlockWindow.EVERY_OPEN, 0u)
+        for (d in listOf(ann, bob, cat)) d.engine.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u)
         val g = ann.engine.newConversation(listOf(bob.address, cat.address), "Fork test")
         bob.engine.sync(); bob.engine.answerRequest(g, "accept"); cat.engine.sync(); cat.engine.answerRequest(g, "accept")
         // bob is removed and added back while his phone never sees the removal (a relay that hid it)
@@ -100,7 +100,7 @@ class Core012Test {
         assertEquals(ann.address, reps.single().inviter)
         assertNotNull(bob.engine.thread(g)!!.replacement)
         // it survives the app's end
-        bob.engine.lockSoft(); bob.restart(); bob.engine.unlock(Passcode.Pin("402917"))
+        bob.engine.lockSoft(); bob.restart(); bob.engine.unlock(TW.words(1))
         assertEquals(listOf(g), bob.engine.replacements().map { it.gid })
         // Replace it: the offered copy joined; messages flow
         bob.engine.confirmReplace(g)
@@ -114,7 +114,7 @@ class Core012Test {
     @Test fun keepMineDropsTheOffer() = runBlocking {
         val base = RelayRig.need()
         val ann = dev("ann3", base); val bob = dev("bob3", base); val cat = dev("cat3", base)
-        for (d in listOf(ann, bob, cat)) d.engine.create(Passcode.Pin("402917"), UnlockWindow.EVERY_OPEN, 0u)
+        for (d in listOf(ann, bob, cat)) d.engine.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u)
         val g = ann.engine.newConversation(listOf(bob.address, cat.address))
         bob.engine.sync(); bob.engine.answerRequest(g, "accept"); cat.engine.sync()
         ann.engine.remove(g, bob.address); ann.engine.add(g, listOf(bob.address))
@@ -137,7 +137,7 @@ class Core012Test {
                 else -> 403 to """{"error":"a second factor confirms a new chat identity","reason":"missing","needs":"code"}"""
             }
         }
-        val e1 = runCatching { d.engine.create(Passcode.Pin("402917"), UnlockWindow.EVERY_OPEN, 0u) }.exceptionOrNull()
+        val e1 = runCatching { d.engine.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u) }.exceptionOrNull()
         assertTrue("$e1", e1 is IdentityCodeNeeded && e1.reason == "missing")
         assertTrue("the store is made", d.engine.info().exists)
         assertFalse(d.engine.isRegistered())
@@ -148,7 +148,7 @@ class Core012Test {
         // without a second factor: once an hour
         val d2 = dev("eve", base)
         d2.transport.identityGate = { 429 to """{"error":"a new chat identity once an hour","retry_after":2400}""" }
-        val e3 = runCatching { d2.engine.create(Passcode.Pin("402917"), UnlockWindow.EVERY_OPEN, 0u) }.exceptionOrNull()
+        val e3 = runCatching { d2.engine.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u) }.exceptionOrNull()
         assertTrue("$e3", e3 is ChatProblem && e3.message!!.contains("once an hour") && e3.message!!.contains("Try again in"))
     }
 }
