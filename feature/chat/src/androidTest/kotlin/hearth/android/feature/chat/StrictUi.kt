@@ -20,6 +20,8 @@ fun AndroidComposeTestRule<*, *>.shownWords(): String {
 /** Steps 1 and 2 on screen; leaves the "Chat is ready" screen and opens the chat. Answers the four words. */
 fun AndroidComposeTestRule<*, *>.runStrictSetup(openChat: Boolean = true): String {
     val words = shownWords()
+    // a relay that already holds this account's identity (a test realm that was not really reset): the plain warning's box
+    if (onAllNodesWithTag("ack-existing").fetchSemanticsNodes().isNotEmpty()) onNodeWithTag("ack-existing").performScrollTo().performClick()
     onNodeWithTag("words-saved").performScrollTo().performClick()
     waitForTag("confirm-words")
     onNodeWithTag("confirm-words").performTextInput(words)

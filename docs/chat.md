@@ -1,4 +1,4 @@
-# Hearth Chat in the app (0.17.0, ALPHA)
+# Hearth Chat in the app (0.18.0, ALPHA)
 
 > Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it can change or break without notice.
 
@@ -189,3 +189,34 @@ there too; until then CI fails at that step.
   for an unknown address; wipe-after counting. `ChatUiFlowTest`: first use with a PIN (the unticked box refused in
   words), FLAG_SECURE on the window, a new chat by address, a message out and one in, Lock now and the PIN, the alpha
   page; first use with the animal grid and unlocking with it; the grid's 24 named tiles.
+
+## Strict setup and the reset (0.18.0: hearth-chat-core 0.2.0, hearthd 0.147.0)
+Chat release 1 (design `2026-12-31_feature_one-passcode-multidevice-chat`, copy deck `setup-copy.md` section 9).
+- **Hearth makes the passcode.** First use shows **four random words** from the core's generator
+  (`generatePasscodeWords()`: the OS random source, the 7,772-word list, 51.7 bits; the app never makes words itself)
+  on three screens: **Your chat key** (the words large, tap to hide, *Save to password manager*, *Print recovery
+  sheet*, *I saved them*), **Type them once** (the core's normaliser: any case, any separators, a scanned sheet's
+  payload too; a wrong entry says "Those are not the same words. Look again." and never which word), **Chat is ready**.
+  Unlocking the chat store is the same four words typed; the app lock's timing (every open, daily, weekly), "always
+  after a restart" and erase-after-N are unchanged and sit under *More options*, with the phone's name and -- only
+  there -- the **10-animal grid** as the one alternative. PIN, passphrase and 7 to 9 animals are gone from every screen.
+- **Save to password manager** = the platform's Credential Manager (`androidx.credentials`, `CreatePasswordRequest`:
+  the account's address is the user name, the words the password), so Google Password Manager, 1Password, Bitwarden
+  and the like offer to store it. Where no provider takes it (an emulator, a phone with none) the words are copied to
+  the clipboard marked sensitive and the screen says to paste them into a password manager now. Never a Hearth note, a
+  file, or a share sheet.
+- **Print recovery sheet** = Android's print dialog (which also offers *Save as PDF*) for one page drawn by
+  `SheetDraw`: the core's `recoverySheet` title, the four words, the **QR of `hearth-words:v1:<word-word-word-word>`**
+  (zxing, drawn as vectors), the core's warning line and "Made on <date> for <address>". Nothing is stored.
+- **The reset** (hearthd 0.147.0 dumped every account's chat setup). The phone records the relay's `reset_epoch` next to
+  its store (`Me.setup_epoch` inside the encrypted store, and `ChatMarks.epoch` in plain preferences so a locked
+  phone and the background check can read it) and sends it as `setup_epoch` on the device-add (`GET /devices` first,
+  a second `409 chat_reset_required` reads it again once). It resets on: an answer with a greater `reset_epoch`; any
+  `409 chat_reset_required`; no chat identity on the relay for this account after an unlock (`GET identity/<me>` 404);
+  or a store that records no epoch (the alpha's format). Reset = the core's `wipeLocalChatStore(path)`, then what only
+  the app can delete -- the **Android Keystore key and its marker, the session key, the rollback floor** -- and the
+  plain marks; then "Chat has been reset. Set it up again." with one button, *Set up chat*, into the strict setup. The
+  background check never erases; it marks `resetPending` and the app erases and shows the screen when it opens.
+- Order with the server: the new client works against a hearthd without the epoch (no `setup_epoch` is sent, 0 is
+  recorded) but erases an alpha store it finds; hearthd 0.147.0 refuses an app that does not send `setup_epoch`, so the
+  app ships first or together.

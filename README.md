@@ -191,11 +191,11 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   Send refuses it; outbox messages refused for that reason are queued again once after the update, the person's text
   kept; names show whole in the message details and the list (`from_parsed`/`to_list`/`cc_list`/`reply_to_list`
   used when a suite sends them).
-- **Hearth Chat** (0.17.0, ALPHA -- "Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it
+- **Hearth Chat** (0.18.0, ALPHA -- "Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it
   can change or break without notice.", the banner on every chat screen): the Chat tab is end-to-end encrypted chat
-  (MLS) through hearth-chat-core, the shared Rust library, as an `.aar` (`feature/chat`). First use sets a **Hearth
-  passcode** -- a PIN (6+), a passphrase (12+) or the **animal grid** (7-10 of 24 drawn animals, in order, shuffled
-  every time) -- that, mixed with an Android Keystore key (StrongBox where present), encrypts everything chat keeps on
+  (MLS) through hearth-chat-core, the shared Rust library, as an `.aar` (`feature/chat`). First use (0.18.0: hearth-chat-core
+  0.2.0) gives you **four words Hearth generates** -- save them to your password manager or print a recovery sheet with
+  a QR, type them once to prove you have them -- or, under *More options*, **10 animals** from the drawn grid; that key, mixed with an Android Keystore key (StrongBox where present), encrypts everything chat keeps on
   the phone (`noBackupFilesDir`, out of every backup); the **app lock** asks every open (default), once a day or once a
   week, always after a restart, waits longer after each wrong guess, can erase after N (off by default), "Lock now".
   Conversations and Requests (accept / decline / block), a thread with replies and reactions, groups up to 50 (name,
@@ -204,7 +204,9 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   removes the account's old devices, and conversations offer "Remove old devices" (core 0.1.1). 0.17.1 (core 0.1.2,
   hearthd 0.144.0): the daily/weekly unlock survives the app's process (Keystore-sealed, per boot), a rollback floor,
   "Replace it / Keep mine" for an offered copy of a conversation, the second-factor code when chat is set up again,
-  plain words for the relay's waits and limits. Live by WebSocket at
+  plain words for the relay's waits and limits. 0.18.0 is chat release 1: the strict setup above and the **reset**
+  (hearthd 0.147.0 dumped every alpha chat setup: the phone erases its store and its Keystore key and says "Chat has been
+  reset. Set it up again."). Live by WebSocket at
   `wss://chat.<bd>/api/live` with the web client's watchdog and backoff, the long poll as fallback; while closed, an
   optional 15-minute check raises one "New message" notification with nothing in it, and never opens the store
   (`docs/chat.md`). `FLAG_SECURE` on every chat screen, no keyboard learning, no autofill, no text in a log or a

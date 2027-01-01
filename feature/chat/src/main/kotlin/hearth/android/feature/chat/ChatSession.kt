@@ -280,6 +280,8 @@ class ChatSession(
         val e = engineRef ?: throw ChatProblem("Chat is not open.")
         try { e.finishRegistration(code) } catch (x: IdentityCodeNeeded) { _phase.value = ChatPhase.NeedsCode(x.message ?: ""); throw x }
         catch (x: Throwable) { registrationTrouble(e, x); return }
+        draft = null
+        welcome.value = true
         gate.withLock { ready() }
     }
 
