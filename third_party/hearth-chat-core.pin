@@ -2,15 +2,15 @@
 # tools/fetch-chat-core.sh puts the files under third_party/maven/ (never committed: .gitignore) and refuses any other
 # bytes; the Gradle build of :feature:chat checks the same hashes again before it compiles (task verifyChatCore).
 # Bump the core = a new version and new hashes here, in one commit; nothing floats.
-version=0.1.2
-aar.sha256=db7a8c3a0c2fb8b511dfeffec7d2caacb202c11b051389966495b4365c645674
-pom.sha256=6e1bfd5c0a3988f689202f1d1a04e379c068551a99fdacd104b210037df2a04f
-# where these came from: the private release hearth-chat-v0.1.2 (SHA256SUMS-mobile); sources.jar 01b6d1e48c0174b8a30e779e55907491ddc795371f09b1a9ee5793b796f23c09
-source.release=hearth-chat-v0.1.2
+version=0.2.0
+aar.sha256=0d21d7f73ea2abd8ac180febf35f3e00a815485afb52febc61868930dd87b65e
+pom.sha256=0736d241e7a579b4aa0a2ccc09765d296536c984ffeacd2dccfa9faa58f80f8d
+# where these came from: the private release core worktree one-passcode b68a6fb, built on gamer by tools/build-android.sh (SOURCE_DATE_EPOCH = the commit time; not yet a tagged release); sources.jar eccfc67717870ff88fa89c48e22efc993cd76898c772a78a0943b912d061f078
+source.release=hearth-chat-0.2.0 (one-passcode b68a6fb, untagged)
 # JNA (Maven Central), the core's one dependency; sha256 from docs/mobile-bindings.md of the core
 jna.version=5.19.1
 jna.aar.sha256=b57125cb7d16253f0d65a80f7d3a4c3664effa711b8bdbb7f87fb572ce1624ed
 # the native libraries inside the .aar (fetch-chat-core.sh checks them too; the .aar's own hash already covers them)
-so.arm64-v8a.sha256=1edddf28622fb907f6f1c82a097c323997638153ef2a3ff313dead5a862c3281
-so.armeabi-v7a.sha256=3ec8dbdc29234818a730ef4956cb44ce56b4ad04a0a4395210049a22c0d2baab
-so.x86_64.sha256=f80340e217aa585536212c83f800e7f9f163fa59038f7f8be03a3a8416290732
+so.arm64-v8a.sha256=a46b41f5c0994741947ca9289ff9a96588a67d5338fe620f6cba40a958a36c35
+so.armeabi-v7a.sha256=d1973898d8cd134cc2bb5cc74a906e8ac5d863b31d660b07f196cdfa4805597d
+so.x86_64.sha256=c8aa8a845822d265d88cf64c2c1de8be3af9d70a73f03074f882b8053c0e73a8
