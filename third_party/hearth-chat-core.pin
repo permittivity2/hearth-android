@@ -3,10 +3,10 @@
 # bytes; the Gradle build of :feature:chat checks the same hashes again before it compiles (task verifyChatCore).
 # Bump the core = a new version and new hashes here, in one commit; nothing floats.
 version=0.2.0
-aar.sha256=0d21d7f73ea2abd8ac180febf35f3e00a815485afb52febc61868930dd87b65e
+aar.sha256=a2df79b05628c7f306a1bbf537e3868eaf21bc6c88e6c206c0bf9640e6e82f41
 pom.sha256=0736d241e7a579b4aa0a2ccc09765d296536c984ffeacd2dccfa9faa58f80f8d
-# where these came from: the private release core worktree one-passcode b68a6fb, built on gamer by tools/build-android.sh (SOURCE_DATE_EPOCH = the commit time; not yet a tagged release); sources.jar eccfc67717870ff88fa89c48e22efc993cd76898c772a78a0943b912d061f078
-source.release=hearth-chat-0.2.0 (one-passcode b68a6fb, untagged)
+# where these came from: the core's release hearth-chat-v0.2.0 (commit 666d4b4, CI run 53109653380, built twice on two runners with equal hashes); sources.jar 3f35770f48659279211d8273c593b1eb4f918bb09b4075a07a1a160225dede44
+source.release=hearth-chat-v0.2.0 (666d4b4, tagged release)
 # JNA (Maven Central), the core's one dependency; sha256 from docs/mobile-bindings.md of the core
 jna.version=5.19.1
 jna.aar.sha256=b57125cb7d16253f0d65a80f7d3a4c3664effa711b8bdbb7f87fb572ce1624ed
