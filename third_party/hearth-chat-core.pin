@@ -3,10 +3,10 @@
 # bytes; the Gradle build of :feature:chat checks the same hashes again before it compiles (task verifyChatCore).
 # Bump the core = a new version and new hashes here, in one commit; nothing floats.
 version=0.3.0
-aar.sha256=ec6bcc254a79e8fa929aa8da31d9bcff3d5f5c4ed7ee2058935122a21ce60f4a
+aar.sha256=70006cb762309193a3bf3147534b4d6eabad2eceb107b5f5ff8ec7c0feb34776
 pom.sha256=34853e62b0fc0d39264fbc9b1fed5aad3e900fc598d9be09b3fb10730efdf0dd
-# where these came from: a LOCAL build of the core's branch v1a (hearth-chat 0.3.0, commit e017f37, tools/build-android.sh on gamer, 2027-01-01); NOT a tagged release yet. Until hearth-chat-v0.3.0 is tagged and released, fetch-chat-core.sh takes the files from a directory (gamer: ~/hearth-core-art/0.3.0); CI cannot fetch them. sources.jar b9771e4482ea874122c7549288d41db9b4f25303b7b7075bbd939abbbc6f5e3a
-source.release=local build of hearth-chat-core branch v1a (e017f37), untagged
+# where these came from: the core's release hearth-chat-v0.3.0 (commit e017f37, CI run 53234598807, built twice on two runners with equal hashes); sources.jar c57ca9bd36b975f2603bcecdce02e93c253f80bd58906253d7c622ffacc96fc2
+source.release=hearth-chat-v0.3.0 (e017f37, tagged release, CI run 53234598807)
 # where tools/fetch-chat-core.sh downloads them by default (https only; the hashes above decide)
 url=https://github.com/permittivity2/hearth-chat-core/releases/download/hearth-chat-v0.3.0
 # JNA (Maven Central), the core's one dependency; sha256 from docs/mobile-bindings.md of the core
