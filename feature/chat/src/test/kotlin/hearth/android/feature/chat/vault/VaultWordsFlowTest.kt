@@ -1,4 +1,4 @@
-package hearth.android.feature.chat
+package hearth.android.feature.chat.vault
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -59,24 +59,14 @@ class StrictSetupTest {
         assertEquals("I saved them", StrictCopy.S1_NEXT)
         assertEquals("Type them once", StrictCopy.S2_TITLE)
         assertEquals("To make sure you have them.", StrictCopy.S2_BODY)
-        assertEquals("Chat is ready", StrictCopy.S3_TITLE)
         assertEquals("Without your four words or another device, your old chats cannot be read. You can start again.", StrictCopy.LOST_BODY)
         assertEquals("Start again", StrictCopy.LOST_BUTTON)
-        assertEquals("Chat has been reset. Set it up again.", ResetWords.BODY)
-        assertEquals("Set up chat", ResetWords.BUTTON)
     }
 
     @Test fun wordsEntryRefusesWhatIsNotWords() {
         assertEquals("abacus zoning hurry mango", WordsEntry.normalised("Abacus-Zoning-Hurry-Mango", normalise))
         assertNull(WordsEntry.normalised("402917", normalise))
         assertNull(WordsEntry.normalised("", normalise))
-    }
-
-    @Test fun thePasscodeRulesSayTenAnimalsWhenMinEqualsMax() {
-        assertEquals("10", Passcodes.range(10, 10)); assertEquals("7 to 10", Passcodes.range(7, 10))
-        assertEquals("3 of 10 chosen", Passcodes.countWords(3, 10, 10))
-        assertNull(Passcodes.problem(PasscodeType.WORDS, "abacus zoning hurry mango", emptyList(), Rules.PHONE, emptyList()))
-        assertEquals("Type your four words.", Passcodes.problem(PasscodeType.WORDS, " ", emptyList(), Rules.PHONE, emptyList()))
     }
 }
 

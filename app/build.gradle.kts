@@ -22,8 +22,8 @@ android {
         applicationId = hearthApplicationId
         minSdk = 26
         targetSdk = 37
-        versionCode = 21
-        versionName = "0.19.0"
+        versionCode = 22
+        versionName = "0.20.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // the ABIs hearth-chat-core is built for (0.17.0): JNA alone would bring x86/mips/armeabi too, where chat
         // could not load its library

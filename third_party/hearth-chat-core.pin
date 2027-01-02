@@ -2,17 +2,17 @@
 # tools/fetch-chat-core.sh puts the files under third_party/maven/ (never committed: .gitignore) and refuses any other
 # bytes; the Gradle build of :feature:chat checks the same hashes again before it compiles (task verifyChatCore).
 # Bump the core = a new version and new hashes here, in one commit; nothing floats.
-version=0.2.0
-aar.sha256=a2df79b05628c7f306a1bbf537e3868eaf21bc6c88e6c206c0bf9640e6e82f41
-pom.sha256=0736d241e7a579b4aa0a2ccc09765d296536c984ffeacd2dccfa9faa58f80f8d
-# where these came from: the core's release hearth-chat-v0.2.0 (commit 666d4b4, CI run 53109653380, built twice on two runners with equal hashes); sources.jar 3f35770f48659279211d8273c593b1eb4f918bb09b4075a07a1a160225dede44
-source.release=hearth-chat-v0.2.0 (666d4b4, tagged release)
+version=0.3.0
+aar.sha256=ec6bcc254a79e8fa929aa8da31d9bcff3d5f5c4ed7ee2058935122a21ce60f4a
+pom.sha256=34853e62b0fc0d39264fbc9b1fed5aad3e900fc598d9be09b3fb10730efdf0dd
+# where these came from: a LOCAL build of the core's branch v1a (hearth-chat 0.3.0, commit e017f37, tools/build-android.sh on gamer, 2027-01-01); NOT a tagged release yet. Until hearth-chat-v0.3.0 is tagged and released, fetch-chat-core.sh takes the files from a directory (gamer: ~/hearth-core-art/0.3.0); CI cannot fetch them. sources.jar b9771e4482ea874122c7549288d41db9b4f25303b7b7075bbd939abbbc6f5e3a
+source.release=local build of hearth-chat-core branch v1a (e017f37), untagged
 # where tools/fetch-chat-core.sh downloads them by default (https only; the hashes above decide)
-url=https://github.com/permittivity2/hearth-chat-core/releases/download/hearth-chat-v0.2.0
+url=https://github.com/permittivity2/hearth-chat-core/releases/download/hearth-chat-v0.3.0
 # JNA (Maven Central), the core's one dependency; sha256 from docs/mobile-bindings.md of the core
 jna.version=5.19.1
 jna.aar.sha256=b57125cb7d16253f0d65a80f7d3a4c3664effa711b8bdbb7f87fb572ce1624ed
 # the native libraries inside the .aar (fetch-chat-core.sh checks them too; the .aar's own hash already covers them)
-so.arm64-v8a.sha256=a46b41f5c0994741947ca9289ff9a96588a67d5338fe620f6cba40a958a36c35
-so.armeabi-v7a.sha256=d1973898d8cd134cc2bb5cc74a906e8ac5d863b31d660b07f196cdfa4805597d
-so.x86_64.sha256=c8aa8a845822d265d88cf64c2c1de8be3af9d70a73f03074f882b8053c0e73a8
+so.arm64-v8a.sha256=11941771199d9f8f7dbc6b6e83423437400f58937f3b59a6df40ef321d37aef2
+so.armeabi-v7a.sha256=b4b2cfc15d5cfb1ef8c87075d4818d849d10204011b1051833f30083694891eb
+so.x86_64.sha256=b8855c5ea694596f66c550b88c636af958667f1ba17d8af3e2265c7fe9f9dc4b

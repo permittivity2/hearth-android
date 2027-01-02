@@ -57,13 +57,14 @@ class MainActivity : FragmentActivity() {
         override fun onStart(owner: LifecycleOwner) {
             val graph = HearthApp.graph(this@MainActivity)
             graph.lock.onForeground()
-            // chat: a daily/weekly unlock resumes on this boot, an every-open one asks; the live connection wakes
-            graph.accounts.value.forEach { it.chatIfStarted?.onForeground() }
+            // chat: the store opens again by itself (the phone's device key) and the live connection wakes -- but only
+            // when the app is not locked; with the Entry Code asked, graph.opened() does it after the right code
+            if (!graph.lock.locked.value) graph.accounts.value.forEach { it.chatIfStarted?.onForeground() }
         }
         override fun onStop(owner: LifecycleOwner) {
             val graph = HearthApp.graph(this@MainActivity)
             graph.lock.onBackground()
-            // chat: the store locks (its keys leave memory) and the live connection closes whenever the app is not in front
+            // chat: the store closes in memory (its keys overwritten) and the live connection closes whenever the app is not in front
             graph.accounts.value.forEach { it.chatIfStarted?.onBackground() }
         }
     }
@@ -106,7 +107,7 @@ class MainActivity : FragmentActivity() {
                     AppRoot(graph, active, link, open, chatOpen, onLinkTaken = { pendingLink.value = null }, onOpenTaken = { pendingOpen.value = null }, onChatTaken = { pendingChat.value = false }, openUri = { uri, mime -> openUri(uri, mime) })
                     val realm = active?.account?.collectAsStateWithLifecycle()?.value?.realmName?.takeIf { it.isNotBlank() }
                     if (locked && active != null) EntryGate(graph.entry, graph.appName, realm, active!!.baseDomain, onOpened = { graph.opened() },
-                        signIn = { onDone, onCancel -> hearth.android.app.onboarding.ConnectScreen(graph, ConnectTarget(active!!.baseDomain, active!!.session?.email), onBack = onCancel, onDone = onDone) })
+                        signIn = { onDone, onCancel -> hearth.android.app.onboarding.ConnectScreen(graph, ConnectTarget(active!!.baseDomain, active!!.session?.email), onBack = onCancel, onDone = onDone, forceLogin = true) })
                     // the first launch after signing in (and once after an update that took the old lock away): an Entry Code, or not now
                     else if (active != null && offer && !codeOn) {
                         if (offerSetup) EntrySetup("Entry Code", "Choose the code that will open this app. Nothing else will.",

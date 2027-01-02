@@ -1,7 +1,6 @@
 package hearth.android.feature.chat
 
 import androidx.test.platform.app.InstrumentationRegistry
-import com.silverliningsllc.hearth.chat.core.BootIdProvider
 import com.silverliningsllc.hearth.chat.core.ChatStore
 import okhttp3.OkHttpClient
 import org.junit.Assume.assumeTrue
@@ -38,8 +37,6 @@ object RelayRig {
     fun dir(): File = File(context.noBackupFilesDir, "chat-test").also { it.mkdirs() }
 }
 
-class TestBoot(@Volatile var id: String = "boot-1") : BootIdProvider { override fun bootId() = id }
-
 /** One device of the test: the real core and store, the real Keystore key, the relay stub. */
 /** A transport whose DELETE can be refused (a removal that fails: tried again at the next start). */
 class GateTransport(private val inner: ChatTransport) : ChatTransport {
@@ -66,25 +63,24 @@ class GateTransport(private val inner: ChatTransport) : ChatTransport {
 }
 
 class Dev(val address: String, base: String, val run: String, suffix: String = "") {
-    val boot = TestBoot()
     val alias = "hearth-chat-test-$run-" + address.substringBefore('@') + suffix
     val file = File(RelayRig.dir(), "$run-${address.substringBefore('@')}$suffix.store")
-    val marker = File(file.path + ".key-made")
-    val secret = KeystoreSecret(alias, marker)
+    val keyFile = File(file.path + ".devkey")
+    /** The real wrapped key: AES-GCM under a real (non-exportable) Android Keystore key, a file beside the store. */
+    val keys: DeviceKeys = WrappedDeviceKeys(keyFile, KeystoreSealer(alias), ("test|$alias").toByteArray())
     val marks = MemMarksA()
-    var store: ChatStore = ChatStore.open(file.path, secret, boot)
+    var store: ChatStore = ChatStore.open(file.path)
     val transport = GateTransport(HttpChatTransport(RelayRig.http(address), base))
-    var engine = ChatEngine(store, transport, address, "test phone", "example.com", marks)
+    var engine = ChatEngine(store, keys, transport, address, "test phone", "example.com", marks)
 
-    /** The app ended and the phone restarted: a new store object over the same file, a new boot id. */
+    /** The app ended and the phone restarted: a new store object over the same file; nothing in memory carries over. */
     fun restart() {
         engine.close()
-        boot.id = "boot-" + System.nanoTime()
-        store = ChatStore.open(file.path, secret, boot)
-        engine = ChatEngine(store, transport, address, "test phone", "example.com", marks)
+        store = ChatStore.open(file.path)
+        engine = ChatEngine(store, keys, transport, address, "test phone", "example.com", marks)
     }
 
-    fun cleanup() { runCatching { engine.close() }; file.delete(); secret.delete() }
+    fun cleanup() { runCatching { engine.close() }; file.delete(); keys.delete() }
 }
 
 class MemMarksA : ChatMarks {
@@ -104,15 +100,4 @@ class MemMarksA : ChatMarks {
     override fun setEpoch(realm: String, epoch: Int?) { if (epoch == null) epochs.remove(realm) else epochs[realm] = epoch }
     override fun resetPending(realm: String) = realm in resets
     override fun setResetPending(realm: String, pending: Boolean) { if (pending) resets.add(realm) else resets.remove(realm) }
-}
-
-/** Deterministic passcodes of four words of the core's list for the tests (the app itself only ever uses generated ones). */
-object TW {
-    private val list by lazy { com.silverliningsllc.hearth.chat.core.passcodeWordlist() }
-    fun text(seed: Int): String = (0 until 4).joinToString(" ") { list[(seed * 1931 + it * 1013 + 7) % list.size] }
-    fun words(seed: Int) = com.silverliningsllc.hearth.chat.core.Passcode.Words(text(seed))
-    /** Ten animals in a fixed order: the only animal passcode the strict rule accepts. */
-    fun tenAnimals(): com.silverliningsllc.hearth.chat.core.Passcode.Animals =
-        com.silverliningsllc.hearth.chat.core.Passcode.Animals(Passcodes.indexes(TEN, CoreFacts.animals))
-    val TEN = listOf("owl", "frog", "lion", "dog", "ant", "cat", "snake", "camel-spider", "octopus", "raccoon")
 }

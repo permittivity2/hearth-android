@@ -5,9 +5,6 @@ import com.silverliningsllc.hearth.chat.core.ChatEvent
 import com.silverliningsllc.hearth.chat.core.ChatException
 import com.silverliningsllc.hearth.chat.core.ChatStore
 import com.silverliningsllc.hearth.chat.core.IngestError
-import com.silverliningsllc.hearth.chat.core.LockStatus
-import com.silverliningsllc.hearth.chat.core.Passcode
-import com.silverliningsllc.hearth.chat.core.UnlockWindow
 import hearth.android.core.api.ApiError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -32,23 +29,24 @@ sealed class ChatSignal {
     data object Changed : ChatSignal()
     /** [count] messages arrived from others. */
     data class Arrived(val count: Int) : ChatSignal()
-    /** Too many wrong passcodes: the store erased itself, as the person had asked. */
-    data object Wiped : ChatSignal()
 }
 
-data class ChatInfo(val exists: Boolean, val unlocked: Boolean, val status: LockStatus?, val manualLock: Boolean)
+/** [open]: the store is open in memory and the MLS device is loaded (nothing is typed to get there: the phone's device key opens it). */
+data class ChatInfo(val exists: Boolean, val open: Boolean)
 
 /**
  * One chat device of the account on this phone, around hearth-chat-core's [ChatClient] (the MLS device) and its
- * encrypted [ChatStore]: first use, the lock, sync, sending, groups, safety numbers, settings. The Kotlin twin of the
+ * encrypted [ChatStore] (opened with this phone's device key): first use, opening, sync, sending, groups, safety numbers, settings. The Kotlin twin of the
  * web client's engine (hearth: contrib/chat-web/src/engine.js): the same records, the same order of steps (the store
  * written before anything leaves, the cursor acked only after the store is flushed), the same words.
  *
- * Every call into the core blocks (Argon2id for a passcode, MLS for a page): the public suspend functions run one at
+ * Every call into the core blocks (MLS for a page): the public suspend functions run one at
  * a time ([run]) on [Dispatchers.IO]. Nothing here logs; a record or an event is never turned into a string.
  */
 class ChatEngine(
     private val store: ChatStore,
+    /** The wrapped device key that opens [store] (nothing is typed). */
+    private val keys: DeviceKeys,
     val api: ChatTransport,
     address: String,
     /** The name the person gives this phone (the people they chat with see it as one of their devices). */
@@ -65,8 +63,6 @@ class ChatEngine(
         private set
     @Volatile var viewing: String? = null
         private set
-    @Volatile var manualLock: Boolean = false
-        private set
     /** The live connection's ack (a frame on the socket) instead of `chat-ack`, while a socket is open. */
     @Volatile var ackHook: ((String) -> Unit)? = null
     private val mutex = Mutex()
@@ -81,18 +77,17 @@ class ChatEngine(
     private fun keysOf(ns: String): List<String> = runCatching { store.keys(ns) }.getOrDefault(emptyList())
     private fun del(ns: String, key: String) = runCatching { store.delete(ns, key) }
 
-    private fun cl(): ChatClient = client ?: throw ChatException.Locked()
+    private fun cl(): ChatClient = client ?: throw ChatProblem("Chat is not open.")
 
     /** The device's MLS state and every record written so far, durable (the file is replaced whole). */
     private fun persist() {
         val c = client
-        if (c != null && store.exists() && !store.isLocked()) store.saveClient(c) else if (store.exists() && !store.isLocked()) store.flush()
+        if (c != null && store.exists() && store.isOpen()) store.saveClient(c) else if (store.exists() && store.isOpen()) store.flush()
     }
 
     fun info(): ChatInfo {
         val exists = store.exists()
-        val status = if (exists) runCatching { store.status() }.getOrNull() else null
-        return ChatInfo(exists, exists && !store.isLocked() && client != null, status, manualLock)
+        return ChatInfo(exists, exists && store.isOpen() && client != null)
     }
 
     // ---- first use: the passcode, the device, the identity -------------------------------------------------------
@@ -101,11 +96,17 @@ class ChatEngine(
         try { api.call("GET", "/identity/" + enc(address)); true } catch (e: ApiError) { if (e.status == 404) false else throw e }
     }
 
-    /** First use: the store under [passcode] (Argon2id, mixed with the Keystore's key), then the device on the realm. */
-    suspend fun create(passcode: Passcode, window: UnlockWindow, wipeAfter: UInt): ChatInfo = run {
+    /**
+     * First use: a device key from the core, wrapped by the Keystore and kept first (a crash leaves a key with no store,
+     * which the next first use replaces), then the store made under it, then the device on the realm. Nothing is typed.
+     */
+    suspend fun create(): ChatInfo = run {
         if (store.exists()) throw ChatException.StoreExists()
-        store.create(passcode, window, wipeAfter)
-        manualLock = false
+        val key = com.silverliningsllc.hearth.chat.core.generateDeviceKey()
+        try {
+            keys.save(key)
+            store.createWithDeviceKey(key)
+        } finally { key.fill(0) }
         register()
         info()
     }
@@ -190,23 +191,21 @@ class ChatEngine(
         if (ok) { putJ("state", "me", me.copy(stale_pruned = true)); persist() }
     }
 
-    // ---- the lock ----------------------------------------------------------------------------------------------------
-    /** The passcode: opens the store (a wrong one is counted in the store's header and written at once). */
-    suspend fun unlock(passcode: Passcode): ChatInfo = run {
+    // ---- opening the store -----------------------------------------------------------------------------------------------
+    /**
+     * Opens the store with this phone's device key, no typing. A missing or unwrappable key, a key the store does not
+     * answer to, an old-format store or a changed one all mean the same: chat here cannot be opened ([DeviceKeyLost]);
+     * the session erases it and leads to the reset screen.
+     */
+    suspend fun open(): ChatInfo = run {
+        val key = try { keys.load() } catch (e: DeviceKeyGone) { throw DeviceKeyLost(e.message ?: "the key is gone") }
+            ?: throw DeviceKeyLost("there is no key for this chat store")
         try {
-            store.unlock(passcode)
-        } catch (e: ChatException) {
-            if (e is ChatException.Wiped || !store.exists()) wiped()
-            throw e
-        }
-        manualLock = false
-        afterUnlock()
-        info()
-    }
-
-    /** Within the unlock window and the same boot: no passcode (never after a restart, never after "Lock now"). */
-    suspend fun resume(): ChatInfo = run {
-        store.resume()
+            store.openWithDeviceKey(key)
+        } catch (e: ChatException.WrongDeviceKey) { throw DeviceKeyLost("the key does not open this store")
+        } catch (e: ChatException.OldFormat) { throw DeviceKeyLost("this store is from an older version of chat")
+        } catch (e: ChatException.Storage) { throw DeviceKeyLost("the chat files were changed") }
+        finally { key.fill(0) }
         afterUnlock()
         info()
     }
@@ -233,31 +232,15 @@ class ChatEngine(
         }
     }
 
-    private fun wiped() {
-        client?.close(); client = null
-        // the store erased itself: the device must leave the account too (sent by the session, retried until confirmed)
-        marks?.let { m -> m.device(realm)?.let { PendingRemovals.add(m, realm, it) } }
-        marks?.setDevice(realm, null)
-        marks?.setEpoch(realm, null)
-        emit(ChatSignal.Wiped)
-    }
-
-    /** The app went to the background: the keys in memory are overwritten; a daily/weekly unlock may resume. */
-    suspend fun lockSoft(): ChatInfo = run {
-        client?.let { runCatching { if (!store.isLocked()) store.saveClient(it) } }
+    /**
+     * The app went to the background or was locked (the Entry Code's hidden lock): the MLS state is saved, the keys in
+     * memory are overwritten ([ChatStore.closeStore]); the next open brings them back with the device key.
+     */
+    suspend fun closeInMemory(): ChatInfo = run {
+        client?.let { runCatching { if (store.isOpen()) store.saveClient(it) } }
         client?.close(); client = null
         ackHook = null
-        runCatching { store.lock() }
-        info()
-    }
-
-    /** "Lock now": as above, and the cached unlock goes too -- the next open needs the passcode whatever the window. */
-    suspend fun lockHard(): ChatInfo = run {
-        client?.let { runCatching { if (!store.isLocked()) store.saveClient(it) } }
-        client?.close(); client = null
-        ackHook = null
-        runCatching { store.lockHard() }
-        manualLock = true
+        runCatching { store.closeStore() }
         info()
     }
 
@@ -850,23 +833,12 @@ class ChatEngine(
         }
     }
 
-    fun lockStatus(): LockStatus? = runCatching { store.status() }.getOrNull()
-
-    /** The lock setting changes in place (the cached unlock is written again for the new window by the core). */
-    suspend fun setLock(window: UnlockWindow, wipeAfter: UInt) = run { store.setPolicy(window, wipeAfter); store.status() }
-
-    /** A new passcode: the old one checked (a wrong one counts), the data key wrapped again, nothing rebuilt. */
-    suspend fun changePasscode(old: Passcode, new: Passcode) = run {
-        try { store.changePasscode(old, new) } catch (e: ChatException) { if (e is ChatException.Wiped || !store.exists()) wiped(); throw e }
-        store.status()
-    }
-
     /**
      * Forget chat on this phone: the device leaves the account (the realm stops delivering to it at once) and the store
      * goes, file and all; the caller deletes the Keystore key.
      */
     suspend fun forget(): Boolean = run {
-        val me = if (store.exists() && !store.isLocked()) getJ<Me>("state", "me") else null
+        val me = if (store.exists() && store.isOpen()) getJ<Me>("state", "me") else null
         val id = me?.device_id ?: marks?.device(realm)
         // the removal is recorded OUTSIDE the store first: if the relay cannot be reached now, it is sent later
         if (id != null) marks?.let { PendingRemovals.add(it, realm, id) }
@@ -891,6 +863,9 @@ class ChatEngine(
     }
 }
 
+/** Chat's store on this phone cannot be opened with what the phone holds (key lost or changed, old format, changed files): reset. */
+class DeviceKeyLost(val reason: String) : Exception(reason)
+
 /** A plain sentence for the person (an address that is not one, nothing to send ...). */
 open class ChatProblem(message: String) : Exception(message)
 
@@ -905,7 +880,6 @@ fun ChatException.reasonText(): String = when (this) {
     is ChatException.Invalid -> reason
     is ChatException.Core -> reason
     is ChatException.UnknownConversation -> reason
-    is ChatException.Passcode -> reason
     is ChatException.Storage -> reason
     is ChatException.Platform -> reason
     is ChatException.Sequence -> reason
@@ -917,12 +891,8 @@ fun ChatException.reasonText(): String = when (this) {
 fun Throwable.chatWords(): String = when (this) {
     is ApiError -> message ?: "the realm answered ${status}"
     is ChatProblem -> message ?: "something went wrong"
-    is ChatException.WrongPasscode -> "That is not the passcode."
-    is ChatException.TooSoon -> "Too many wrong passcodes: wait a little."
-    is ChatException.Wiped -> "Too many wrong passcodes: chat on this phone was erased, as you had asked."
-    is ChatException.Locked, is ChatException.NoSession, is ChatException.WindowExpired, is ChatException.RestartNeedsPasscode -> "Chat is locked."
+    is DeviceKeyLost -> "Chat cannot be opened on this phone: $reason."
     is ChatException.IdentityChanged -> "$address's safety number changed: review it before you go on."
-    is ChatException.Passcode -> reason
     is ChatException -> reasonText()
     else -> message ?: javaClass.simpleName
 }

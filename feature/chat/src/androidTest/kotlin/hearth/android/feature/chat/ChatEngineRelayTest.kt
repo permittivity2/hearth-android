@@ -2,8 +2,6 @@ package hearth.android.feature.chat
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.silverliningsllc.hearth.chat.core.ChatException
-import com.silverliningsllc.hearth.chat.core.Passcode
-import com.silverliningsllc.hearth.chat.core.UnlockWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +19,7 @@ import org.junit.runner.RunWith
 /**
  * The engine on the emulator with the REAL hearth-chat-core (.aar, x86_64), the real Android Keystore key and the real
  * encrypted store, against the core's relay stub: the web client's scenario -- a request and its acceptance, both
- * ways, a reply, a group of three, safety numbers, the lock and the restart rule, the long poll, the canary -- with
+ * ways, a reply, a group of three, safety numbers, closing, reopening and the restart, the long poll, the canary -- with
  * the canary checked present on the screens' data and absent from every store file.
  */
 @RunWith(AndroidJUnit4::class)
@@ -36,13 +34,8 @@ class ChatEngineRelayTest {
         val base = RelayRig.need()
         val canary = "HEARTH-PLAINTEXT-CANARY-android-$run"
         val ann = dev("ann", base); val bob = dev("bob", base); val cat = dev("cat", base)
-        val annPin = TW.words(1)
-        val bobPhrase = TW.words(4)
-        val catAnimals = TW.tenAnimals()
-        ann.engine.create(annPin, UnlockWindow.EVERY_OPEN, 0u)
-        bob.engine.create(bobPhrase, UnlockWindow.DAILY, 0u)
-        cat.engine.create(catAnimals, UnlockWindow.WEEKLY, 5u)
-        assertTrue(ann.engine.info().unlocked && bob.engine.info().unlocked && cat.engine.info().unlocked)
+        ann.engine.create(); bob.engine.create(); cat.engine.create()
+        assertTrue(ann.engine.info().open && bob.engine.info().open && cat.engine.info().open)
         assertNotNull("the device id is kept for the background check", ann.marks.device("example.com"))
 
         // ann starts a chat with bob: a message request on bob's side
@@ -112,43 +105,21 @@ class ChatEngineRelayTest {
         assertTrue(cat.engine.thread(g3)!!.messages.any { it.text == "after bob left" })
         assertFalse("bob reads nothing after he left", bob.engine.thread(g3)!!.messages.any { it.text == "after bob left" })
 
-        // the lock: every open (ann) asks; daily (bob) resumes on this boot; a wrong passcode counts
-        ann.engine.lockSoft()
-        assertFalse(ann.engine.info().unlocked)
-        val noResume = runCatching { ann.engine.resume() }.exceptionOrNull()
-        assertTrue("every open: no resume ($noResume)", noResume is ChatException)
-        val wrong = runCatching { ann.engine.unlock(TW.words(9)) }.exceptionOrNull()
-        assertTrue(wrong is ChatException.WrongPasscode && wrong.failed == 1u)
-        ann.engine.unlock(annPin)
-        assertTrue(ann.engine.info().unlocked)
-        bob.engine.lockSoft()
-        assertTrue(bob.engine.info().status!!.resumable)
-        bob.engine.resume()
-        assertTrue(bob.engine.info().unlocked)
-
-        // the restart rule: a new boot id refuses bob's cached unlock; the passcode opens it with everything kept
-        bob.restart()
-        assertFalse(bob.engine.info().status!!.resumable)
-        assertTrue(runCatching { bob.engine.resume() }.exceptionOrNull() is ChatException.RestartNeedsPasscode)
-        bob.engine.unlock(bobPhrase)
+        // closing in memory and opening again asks nothing: the device key does it; a restart too (a new store object)
+        ann.engine.closeInMemory()
+        assertFalse(ann.engine.info().open)
+        ann.engine.open()
+        assertTrue(ann.engine.info().open)
+        bob.engine.closeInMemory(); bob.restart()
+        assertFalse(bob.engine.info().open)
+        bob.engine.open()
+        assertTrue("reopened with no typing after a restart", bob.engine.info().open)
         ann.engine.send(gid, "after the restart")
         bob.engine.sync()
         assertTrue(bob.engine.thread(gid)!!.messages.any { it.text == "after the restart" })
         assertTrue("the earlier messages came back from the store", bob.engine.thread(gid)!!.messages.any { it.text == "hello bob $canary" })
 
-        // the passcode changed (the old one checked, the data kept): ann's PIN becomes a passphrase
-        val annPhrase = TW.words(5)
-        assertTrue(runCatching { ann.engine.changePasscode(TW.words(8), annPhrase) }.exceptionOrNull() is ChatException.WrongPasscode)
-        ann.engine.changePasscode(annPin, annPhrase)
-        ann.engine.lockSoft()
-        assertTrue(runCatching { ann.engine.unlock(annPin) }.exceptionOrNull() is ChatException)
-        ann.engine.unlock(annPhrase)
         assertTrue(ann.engine.thread(gid)!!.messages.any { it.text == "hello ann" })
-
-        // Lock now: even a daily window asks again
-        bob.engine.lockHard()
-        assertFalse(bob.engine.info().status!!.resumable)
-        bob.engine.unlock(bobPhrase)
 
         // search on the phone
         assertTrue(bob.engine.search("restart").any { it.gid == gid })
@@ -177,13 +148,13 @@ class ChatEngineRelayTest {
         assertTrue("the long poll delivered", bob.engine.thread(gid)!!.messages.any { it.text == "through the long poll" })
 
         // the background check while locked: sees something new, does not ack, does not move the cursor
-        bob.engine.lockSoft()
+        bob.engine.closeInMemory()
         val before = bob.marks.cursor("example.com")
         ann.engine.send(gid, "while bob is locked")
         assertTrue(BackgroundCheck(bob.marks).check("example.com", bob.transport))
         assertEquals(before, bob.marks.cursor("example.com"))
         assertFalse(BackgroundCheck(bob.marks).check("example.com", bob.transport))
-        bob.engine.resume()
+        bob.engine.open()
         bob.engine.sync()
         assertTrue("it was still there for the app", bob.engine.thread(gid)!!.messages.any { it.text == "while bob is locked" })
 
@@ -211,9 +182,8 @@ class ChatEngineRelayTest {
         val base = RelayRig.need()
         val ann1 = dev("ann4", base)
         val bob = dev("bob4", base)
-        val pin = TW.words(1)
-        ann1.engine.create(pin, UnlockWindow.EVERY_OPEN, 0u)
-        bob.engine.create(TW.words(2), UnlockWindow.EVERY_OPEN, 0u)
+        ann1.engine.create()
+        bob.engine.create()
         val old = bob.engine.newConversation(listOf(ann1.address))
         ann1.engine.sync(); ann1.engine.answerRequest(old, "accept")
         bob.engine.send(old, "before the re-setup")
@@ -224,7 +194,7 @@ class ChatEngineRelayTest {
         // the same account on a new device, the old one left on the relay (as after a reinstall): the removal is refused once
         val ann2 = Dev(ann1.address, base, run, suffix = "-again").also { devs.add(it) }
         ann2.transport.refuseDelete = true
-        ann2.engine.create(pin, UnlockWindow.EVERY_OPEN, 0u)
+        ann2.engine.create()
         assertTrue("the old device is still on the relay", ann2.transport.call("GET", "/devices").contains("\"device_id\":\"$oldDevice\",\"label\":\"test phone\",\"kind\":\"android\",\"revoked_at\":null"))
 
         // bob: the safety number changed and is not accepted yet -> plain words
@@ -245,8 +215,8 @@ class ChatEngineRelayTest {
 
         // ann's next start removes her old device on the relay
         ann2.transport.refuseDelete = false
-        ann2.engine.lockSoft()
-        ann2.engine.unlock(pin)
+        ann2.engine.closeInMemory()
+        ann2.engine.open()
         val devices = ann2.transport.call("GET", "/devices")
         assertTrue("the old device is revoked now", !devices.contains("\"device_id\":\"$oldDevice\",\"label\":\"test phone\",\"kind\":\"android\",\"revoked_at\":null"))
 
@@ -263,7 +233,7 @@ class ChatEngineRelayTest {
     @Test fun anUnknownAddressIsSaidPlainly() = runBlocking {
         val base = RelayRig.need()
         val ann = dev("ann2", base)
-        ann.engine.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u)
+        ann.engine.create()
         val e = runCatching { ann.engine.newConversation(listOf("nobody-$run@example.com")) }.exceptionOrNull()
         assertTrue(e is ChatProblem)
         assertTrue(e!!.message!!.contains("no one there can be reached by chat"))
@@ -271,20 +241,25 @@ class ChatEngineRelayTest {
         assertTrue(bad!!.chatWords().contains("is not an address") || bad.chatWords().contains("are not addresses"))
     }
 
-    @Test fun wipeAfterFiveWrongPasscodes() = runBlocking {
+    /** The key is what opens the store: a lost key, a different key or an old store all say the same thing -- reset. */
+    @Test fun aLostOrWrongKeyCannotOpenTheStore() = runBlocking {
         val base = RelayRig.need()
-        val ann = dev("ann3", base)
-        ann.engine.create(TW.words(1), UnlockWindow.EVERY_OPEN, 5u)
-        ann.engine.lockSoft()
-        var wiped = false
-        for (i in 1..12) {
-            val e = runCatching { ann.engine.unlock(TW.words(100 + i)) }.exceptionOrNull()
-            if (e is ChatException.Wiped || !ann.engine.info().exists) { wiped = true; break }
-            if (e is ChatException.WrongPasscode && e.retryInMs > 0u) delay(e.retryInMs.toLong().coerceAtMost(200))
-            if (e is ChatException.TooSoon) { /* the delay: the test does not wait it out */ break }
-        }
-        // with the escalating delays the test may stop at a wait before the wipe; either way the count is in the header
-        val st = ann.engine.info()
-        assertTrue(wiped || (st.status?.failed ?: 0u) >= 4u)
+        val ann = dev("ann5", base)
+        ann.engine.create()
+        ann.engine.closeInMemory()
+        // the wrapped key file is gone
+        val saved = ann.keyFile.readBytes()
+        ann.keyFile.delete()
+        assertTrue(runCatching { ann.engine.open() }.exceptionOrNull() is DeviceKeyLost)
+        // the file is there again: it opens, with no typing
+        ann.keyFile.writeBytes(saved)
+        ann.engine.open(); assertTrue(ann.engine.info().open)
+        ann.engine.closeInMemory()
+        // another device key of the right shape wrapped properly: the store does not answer to it
+        ann.keys.save(ByteArray(32) { 5 })
+        assertTrue(runCatching { ann.engine.open() }.exceptionOrNull() is DeviceKeyLost)
+        // a key file changed on disk
+        ann.keyFile.writeBytes(ByteArray(60) { 1 })
+        assertTrue(runCatching { ann.engine.open() }.exceptionOrNull() is DeviceKeyLost)
     }
 }

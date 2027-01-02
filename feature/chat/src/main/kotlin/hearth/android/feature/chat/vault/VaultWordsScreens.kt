@@ -1,4 +1,4 @@
-package hearth.android.feature.chat
+package hearth.android.feature.chat.vault
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,8 +41,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.silverliningsllc.hearth.chat.core.Passcode
 import kotlinx.coroutines.launch
+import hearth.android.feature.chat.findActivity
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+
+// UNWIRED since 0.20.0: the four words and the recovery sheet belong to the Vault's enrolment (step V2b), not to chat.
 
 /** The first screen's words: large, in the order they were made, one tap to hide them; hidden they are dots and are not read out. */
 @Composable
@@ -82,7 +89,7 @@ fun WordsPanel(setup: StrictSetup, address: String, onSaved: () -> Unit) {
         }) { Text(StrictCopy.S1_SAVE) }
         OutlinedButton(modifier = Modifier.fillMaxWidth().testTag("print-sheet"), onClick = {
             val a = activity ?: return@OutlinedButton
-            actions.print(a, CoreFacts.sheet(setup.words, address, SheetContent.date()))
+            actions.print(a, VaultWords.sheet(setup.words, address, SheetContent.date()))
         }) { Text(StrictCopy.S1_PRINT) }
         said?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("save-said").semantics { liveRegion = LiveRegionMode.Polite }) }
         Button(modifier = Modifier.fillMaxWidth().testTag("words-saved"), onClick = { setup.saved(); onSaved() }) { Text(StrictCopy.S1_NEXT) }
@@ -113,83 +120,14 @@ fun ConfirmPanel(setup: StrictSetup, busy: Boolean, outside: String?, onBack: ()
     }
 }
 
-/**
- * First use (deck 9.1): three steps, Hearth's four words; "More options" hides the lock's timing, the erase rule, the
- * phone's name and -- only there -- the 10-animal grid instead of words. PIN and the 7 to 9 animal grid are gone.
- */
-@Composable
-fun SetupScreen(session: ChatSession, existing: Boolean) {
-    val scope = rememberCoroutineScope()
-    val setup = remember(session) { session.draft ?: StrictSetup(CoreFacts.generateWords(), CoreFacts::normaliseWords).also { session.draft = it } }
-    var step by remember(setup) { mutableStateOf(setup.step) }
-    var window by remember { mutableStateOf("every-open") }
-    var wipe by remember { mutableIntStateOf(0) }
-    var label by remember { mutableStateOf(session.defaultLabel) }
-    var ackExisting by remember { mutableStateOf(false) }
-    var more by remember { mutableStateOf(false) }
-    var animals by remember { mutableStateOf(false) }
-    val animalState = remember { PasscodeEntryState(PasscodeType.ANIMALS, confirm = true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    fun go(p: Passcode) {
-        if (existing && !ackExisting) { error = "Tick the box about your other chat device first."; return }
-        busy = true; error = null
-        scope.launch { try { session.create(p, windowOf(window), wipe.toUInt(), label) } catch (e: Throwable) { error = e.chatWords(); busy = false } }
-    }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp).testTag("chat-setup"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (existing) WarningCard {
-            Text("Your account already has chat on another browser or app. Linking a new device to it comes in a later version: setting up here makes a new chat identity, and the people you chat with will see your safety number change. Your other chat devices are removed from your account: they stop getting messages, and what they hold cannot be read here.")
-            CheckRow(ackExisting, { ackExisting = it }, "I understand: start a new chat identity here", "ack-existing")
-        }
-        if (animals) {
-            Text(StrictCopy.S1_TITLE, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-            Text("These ${Passcodes.range(CoreFacts.rules.minAnimals, CoreFacts.rules.maxAnimals)} animals, in this order, are the only key to your chats. Hearth cannot reset them.")
-            PasscodeEntry(animalState)
-            animalState.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            Button(enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("setup-go"), onClick = {
-                val p = animalState.read()
-                p.exceptionOrNull()?.let { error = it.message; if (it.message?.startsWith("The second pick") == true) animalState.reset(); return@Button }
-                go(p.getOrThrow())
-            }) { if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Start chat") }
-        } else if (step == SetupStep.WORDS) {
-            WordsPanel(setup, session.address()) { step = setup.step }
-        } else {
-            ConfirmPanel(setup, busy, error, onBack = { setup.lookAgain(); step = setup.step; error = null }) { go(Passcode.Words(setup.line)) }
-        }
-        if (!busy) TextButton(onClick = { more = !more }, modifier = Modifier.testTag("more-options")) { Text("More options") }
-        if (more && !busy) {
-            Text("Use", style = MaterialTheme.typography.titleSmall)
-            listOf(false to "Four words (recommended)", true to "${Passcodes.range(CoreFacts.rules.minAnimals, CoreFacts.rules.maxAnimals)} animals from a grid").forEach { (a, words) ->
-                Row(Modifier.fillMaxWidth().selectable(selected = animals == a, role = Role.RadioButton) { animals = a; error = null }.padding(vertical = 2.dp).testTag(if (a) "opt-animals" else "opt-words"), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = animals == a, onClick = null); Text(words, Modifier.padding(start = 8.dp))
-                }
-            }
-            WindowChooser(window) { window = it }
-            WipeChooser(wipe) { wipe = it }
-            androidx.compose.material3.OutlinedTextField(label, { label = it.take(60) }, label = { Text("Name of this phone (the people you chat with see it as one of your devices)") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("device-label"))
-        }
-        if (animals) error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-error").semantics { liveRegion = LiveRegionMode.Assertive }) }
-        else if (step == SetupStep.WORDS) error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-error")) }
-    }
-}
 
-/** Step 3 (deck strict.3.*): shown once after the store is made; the chat opens from here. */
+/** A masked field for the typed words: no autocorrect, no suggestions. */
 @Composable
-fun ChatReadyScreen(onOpen: () -> Unit) {
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp).testTag("chat-ready"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(StrictCopy.S3_TITLE, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-        Text(StrictCopy.S3_BODY)
-        Button(onClick = onOpen, modifier = Modifier.fillMaxWidth().testTag("ready-open")) { Text("Open chat") }
-    }
-}
-
-/** The reset screen (deck 9.5): one sentence, one button. The store and this phone's key are already erased when it shows. */
-@Composable
-fun ResetScreen(session: ChatSession) {
-    val scope = rememberCoroutineScope()
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp).testTag("chat-reset"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(ResetWords.BODY, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() }.testTag("reset-body"))
-        Button(onClick = { scope.launch { session.acceptReset() } }, modifier = Modifier.fillMaxWidth().testTag("reset-go")) { Text(ResetWords.BUTTON) }
-    }
+fun SecretField(value: String, onChange: (String) -> Unit, label: String, pin: Boolean, show: Boolean, tag: String, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = value, onValueChange = { v -> onChange(if (pin) v.filter { it.isDigit() } else v) }, label = { Text(label) }, singleLine = true,
+        visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = if (pin) KeyboardType.NumberPassword else KeyboardType.Password, autoCorrectEnabled = false),
+        modifier = modifier.fillMaxWidth().testTag(tag),
+    )
 }

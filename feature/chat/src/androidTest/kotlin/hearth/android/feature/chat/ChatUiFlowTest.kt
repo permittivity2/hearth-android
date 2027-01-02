@@ -2,7 +2,6 @@ package hearth.android.feature.chat
 
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
@@ -15,8 +14,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.silverliningsllc.hearth.chat.core.Passcode
-import com.silverliningsllc.hearth.chat.core.UnlockWindow
 import hearth.android.core.ui.HearthTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -27,9 +24,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The Chat tab's screens on the emulator with the real core, against the relay stub: first use with a PIN and with the
- * animal grid, a new chat by address, a message out and one in (by the long poll), Lock now and the passcode, the
- * alpha page; FLAG_SECURE on the window the whole time.
+ * The Chat tab's screens on the emulator with the real core, against the relay stub: first use (one sentence, one button), a new
+ * chat by address, a message out and one in (by the long poll), going to the background and back with nothing typed, the
+ * alpha page; FLAG_SECURE on the chat window the whole time.
  */
 @RunWith(AndroidJUnit4::class)
 class ChatUiFlowTest {
@@ -48,43 +45,24 @@ class ChatUiFlowTest {
     private fun waitTag(tag: String, ms: Long = 30_000) = compose.waitUntil(ms) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
     private fun waitText(text: String, ms: Long = 30_000) = compose.waitUntil(ms) { compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
-    @Test fun firstUseWithFourWordsThenChatThenLockNow() {
+    @Test fun firstUseWithOneButtonThenChatThenBackgroundAndBack() {
         val base = RelayRig.need()
         val me = "ann-$run@example.com"
         val bob = Dev("bob-$run@example.com", base, run).also { d -> cleanups.add { d.cleanup() } }
-        runBlocking { bob.engine.create(TW.words(2), UnlockWindow.DAILY, 0u) }
+        runBlocking { bob.engine.create() }
         val s = session(base, me)
         compose.setContent { HearthTheme { ChatRoot(s) } }
         waitTag("chat-setup")
         compose.onNodeWithTag("alpha-banner").assertIsDisplayed()
         assertTrue("FLAG_SECURE on the chat window", compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
-        // step 1: the deck's words and four generated words; no PIN, no kind chooser
-        compose.onNodeWithTag("strict-1-title").assertTextContains("Your chat key")
-        compose.onNodeWithTag("strict-1-body").assertTextContains("These four words are the only key to your chats. Hearth cannot reset them.")
-        compose.onNodeWithTag("save-words").assertTextContains("Save to password manager")
-        compose.onNodeWithTag("print-sheet").assertTextContains("Print recovery sheet")
-        assertEquals(0, compose.onAllNodesWithTag("kind-pin").fetchSemanticsNodes().size)
-        val words = compose.shownWords()
-        assertEquals(4, words.split(" ").size)
-        // hide and show: hidden they are dots
-        compose.onNodeWithTag("words-toggle").performClick()
-        compose.onNodeWithTag("word-0").assertTextContains("••••••")
-        compose.onNodeWithTag("words-toggle").performClick()
-        // step 2: wrong words are said plainly, and nothing is made
-        compose.onNodeWithTag("words-saved").performScrollTo().performClick()
-        waitTag("confirm-words")
-        compose.onNodeWithText("Type them once").assertExists()
-        compose.onNodeWithTag("confirm-words").performTextInput(TW.text(5))
-        compose.onNodeWithTag("confirm-go").performScrollTo().performClick()
-        waitTag("confirm-error")
-        compose.onNodeWithTag("confirm-error").assertTextContains("Those are not the same words. Look again.")
+        // one sentence, one button: nothing to type, no words, no kind chooser
+        compose.onNodeWithTag("setup-title").assertTextContains("Private chat")
+        compose.onNodeWithTag("setup-sentence").assertTextContains("Only the people in a chat can read it. Not even example.com.")
+        compose.onNodeWithTag("setup-go").assertTextContains("Set up chat")
+        assertEquals(0, compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithTag("words-block").fetchSemanticsNodes().size)
         assertTrue("no store yet", !ChatFiles.store(RelayRig.context, "example.com", me).exists())
-        // the right words (any case, any separators), step 3
-        compose.onNodeWithTag("confirm-words").performTextInput(words.uppercase().replace(" ", ",  "))
-        compose.onNodeWithTag("confirm-go").performScrollTo().performClick()
-        waitTag("chat-ready", 60_000)
-        compose.onNodeWithText("Chat is ready").assertIsDisplayed()
-        compose.onNodeWithTag("ready-open").performClick()
+        compose.runSetup()
         waitTag("chat-new")
         compose.onNodeWithText("No conversations yet", substring = true).assertIsDisplayed()
 
@@ -105,62 +83,31 @@ class ChatUiFlowTest {
         runBlocking { bob.engine.send(gid, "hello back from bob") }
         waitText("hello back from bob", 45_000)
 
-        // Lock now, then the words
+        // the app goes to the background and comes back: the store closes in memory and opens again, nothing is asked
+        s.onBackground()
+        compose.waitUntil(10_000) { s.phase.value == ChatPhase.Loading }
+        s.onForeground()
+        compose.waitUntil(30_000) { s.phase.value == ChatPhase.Ready }
+        waitTag("composer")   // the thread is on the screen again (and Back is enabled)
+        compose.waitForIdle()
         compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        waitTag("chat-settings")
+        waitTag("chat-new")
+        assertEquals(0, compose.onAllNodesWithTag("chat-lock").fetchSemanticsNodes().size)
+
+        // Settings > chat: no lock items any more; the device name, Forget chat on this phone, Start again
         compose.onNodeWithTag("chat-settings").performClick()
-        waitTag("lock-now")
-        compose.onNodeWithTag("lock-now").performScrollTo().performClick()
-        waitTag("chat-lock")
-        compose.onNodeWithTag("words-entry").performTextInput(TW.text(9))
-        compose.onNodeWithTag("unlock").performClick()
-        waitTag("lock-error")
-        compose.onNodeWithTag("lock-error").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("That is not the passcode.").assertExists()
-        compose.onNodeWithTag("words-entry").performTextInput(words)
-        compose.onNodeWithTag("unlock").performClick()
-        compose.waitUntil(30_000) { compose.onAllNodesWithTag("chat-lock").fetchSemanticsNodes().isEmpty() }
+        waitTag("forget")
+        assertEquals(0, compose.onAllNodesWithTag("lock-now").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithTag("lock-setting").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithTag("change-passcode").fetchSemanticsNodes().size)
+        compose.onNodeWithTag("device-name").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("start-again").performScrollTo().assertIsDisplayed()
+        compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        waitTag("chat-new")
 
         // the alpha page
         compose.onNodeWithTag("alpha-link").performClick()
         waitTag("alpha-page")
         compose.onNodeWithText(AlphaPage.TITLE).assertIsDisplayed()
-    }
-
-    @Test fun tenAnimalsOnlyBehindMoreOptions() {
-        val base = RelayRig.need()
-        val s = session(base, "cat-$run@example.com")
-        compose.setContent { HearthTheme { ChatRoot(s) } }
-        waitTag("chat-setup")
-        // the animal grid is not on the first screen; the PIN is nowhere
-        assertEquals(0, compose.onAllNodesWithTag("animal-grid").fetchSemanticsNodes().size)
-        compose.onNodeWithTag("more-options").performScrollTo().performClick()
-        compose.onNodeWithTag("opt-animals").performScrollTo().performClick()
-        waitTag("animal-grid")
-        for (a in CoreFacts.animals) compose.onNodeWithTag("animal-$a").assertExists()
-        val picks = TW.TEN
-        for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
-        compose.onNodeWithTag("animals-next").performScrollTo().performClick()
-        for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
-        compose.onNodeWithTag("setup-go").performScrollTo().performClick()
-        waitTag("chat-ready", 60_000)
-        compose.onNodeWithTag("ready-open").performClick()
-        waitTag("chat-new", 60_000)
-        // the same ten animals open it again after Lock now
-        runBlocking { s.lockNow() }
-        waitTag("chat-lock")
-        for (a in picks) compose.onNodeWithTag("animal-$a").performScrollTo().performClick()
-        compose.onNodeWithTag("unlock").performScrollTo().performClick()
-        compose.waitUntil(30_000) { compose.onAllNodesWithTag("chat-lock").fetchSemanticsNodes().isEmpty() }
-    }
-
-    @Test fun theGridShowsTwentyFourNamedAnimalsAndCountsPicks() {
-        val picks = mutableStateListOf<String>()
-        compose.setContent { HearthTheme { AnimalGrid(picks, 10, "Pick your animals") } }
-        for (a in CoreFacts.animals) compose.onNodeWithText(animalLabel(a)).assertExists()
-        compose.onNodeWithTag("animal-water-buffalo").performClick()
-        compose.onNodeWithTag("animal-black-bear").performClick()
-        assertEquals(listOf("water-buffalo", "black-bear"), picks.toList())
-        compose.onNodeWithTag("animal-picks").assertTextContains("2 of", substring = true)   // the count only (the review: no picks in clear)
     }
 }

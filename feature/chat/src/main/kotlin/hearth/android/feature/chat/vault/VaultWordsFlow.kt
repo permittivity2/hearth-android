@@ -1,7 +1,8 @@
-package hearth.android.feature.chat
+package hearth.android.feature.chat.vault
 
 /**
- * Chat release 1, strict setup (copy deck `setup-copy.md` section 9): Hearth makes the passcode -- four random words
+ * UNWIRED since 0.20.0 (chat needs no words any more): kept for the Vault's enrolment (step V2b), where the four words are made
+ * and checked again. Was: chat release 1, strict setup (copy deck `setup-copy.md` section 9): Hearth makes the passcode -- four random words
  * from the core's generator, never typed in by the person, never stored by Hearth anywhere (not in a note, not on the
  * server, not in a backup). Three steps, one idea each. Pure Kotlin: the core's calls come in as functions, so the JVM
  * tests drive the whole sequence without the native library.
@@ -15,9 +16,6 @@ object StrictCopy {
     const val S2_TITLE = "Type them once"
     const val S2_BODY = "To make sure you have them."
     const val S2_ERR = "Those are not the same words. Look again."
-    const val S3_TITLE = "Chat is ready"
-    /** Deck 9.3 says "Face ID (or your phone's lock) opens it from now on"; that lock is release 4. Until then the words open it. */
-    const val S3_BODY = "Chat asks for your four words when you open it, as often as you chose. Face ID or your phone's lock comes in a later version."
     const val LOST_BODY = "Without your four words or another device, your old chats cannot be read. You can start again."
     const val LOST_BUTTON = "Start again"
     const val SHEET_TITLE = "Hearth chat recovery sheet"

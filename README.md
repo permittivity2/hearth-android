@@ -9,8 +9,8 @@ upload -- big files in parts where the suite takes them -- share links through A
 to it from other apps, images and PDFs opened in the app) and your notes (search, read, edit, write, share as
 text; text sent from other apps becomes a note), your contacts and your calendar (0.7.0, below), the suite's one search as its own tab, each list kept on the phone
 so it opens at once; a check for new mail in the background with one notification per message; an optional Entry Code (code or pictures) that opens the app;
-a Dark / Light / as-the-phone theme; and **Hearth Chat** (0.17.0, ALPHA): end-to-end encrypted conversations with its
-own passcode lock (below, and `docs/chat.md`). Native Kotlin, Jetpack
+a Dark / Light / as-the-phone theme; and **Hearth Chat** (ALPHA): end-to-end encrypted conversations that ask for
+nothing (below, and `docs/chat.md`). Native Kotlin, Jetpack
 Compose, Material 3, in the suite's skin. AGPL-3.0, like hearthd.
 
 The stock build is Gardner's (`com.silverliningsllc.hearth`, Google Play later); nothing else in the code names a
@@ -191,22 +191,21 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   Send refuses it; outbox messages refused for that reason are queued again once after the update, the person's text
   kept; names show whole in the message details and the list (`from_parsed`/`to_list`/`cc_list`/`reply_to_list`
   used when a suite sends them).
-- **Hearth Chat** (0.18.0, ALPHA -- "Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it
+- **Hearth Chat** (0.20.0, ALPHA -- "Hearth Chat is alpha software. Use it at your own risk: messages can be lost, and it
   can change or break without notice.", the banner on every chat screen): the Chat tab is end-to-end encrypted chat
-  (MLS) through hearth-chat-core, the shared Rust library, as an `.aar` (`feature/chat`). First use (0.18.0: hearth-chat-core
-  0.2.0) gives you **four words Hearth generates** -- save them to your password manager or print a recovery sheet with
-  a QR, type them once to prove you have them -- or, under *More options*, **10 animals** from the drawn grid; that key, mixed with an Android Keystore key (StrongBox where present), encrypts everything chat keeps on
-  the phone (`noBackupFilesDir`, out of every backup); the **app lock** asks every open (default), once a day or once a
-  week, always after a restart, waits longer after each wrong guess, can erase after N (off by default), "Lock now".
-  Conversations and Requests (accept / decline / block), a thread with replies and reactions, groups up to 50 (name,
+  (MLS) through hearth-chat-core, the shared Rust library, as an `.aar` (`feature/chat`). First use (0.20.0: hearth-chat-core 0.3.0) is one
+  sentence and one button, **Set up chat**: the phone makes its own key (wrapped by the Android Keystore, StrongBox where
+  present) that encrypts everything chat keeps on the phone (`noBackupFilesDir`, out of every backup); nothing is typed,
+  and the app's optional **Entry Code** (`docs/entry-code.md`) is its only gate. The four-word and recovery-sheet code is
+  kept, unwired, for the Vault (package `chat.vault`). Conversations and Requests (accept / decline / block), a thread with replies and reactions, groups up to 50 (name,
   add, remove, leave), safety numbers (60 digits and a QR) with a verified mark, new chats by exact address with the
   address book's suggestions, the realm's chat settings, devices, "Forget chat on this phone"; setting chat up again
   removes the account's old devices, and conversations offer "Remove old devices" (core 0.1.1). 0.17.1 (core 0.1.2,
   hearthd 0.144.0): the daily/weekly unlock survives the app's process (Keystore-sealed, per boot), a rollback floor,
   "Replace it / Keep mine" for an offered copy of a conversation, the second-factor code when chat is set up again,
-  plain words for the relay's waits and limits. 0.18.0 is chat release 1: the strict setup above and the **reset**
-  (hearthd 0.147.0 dumped every alpha chat setup: the phone erases its store and its Keystore key and says "Chat has been
-  reset. Set it up again."). Live by WebSocket at
+  plain words for the relay's waits and limits. The **reset** (hearthd 0.147.0 dumped every alpha chat setup; 0.20.0 also resets a store in an old format or one its
+  key no longer opens): the phone erases its store, the wrapped key and its Keystore key and says "Chat has been
+  reset. Set it up again.". Live by WebSocket at
   `wss://chat.<bd>/api/live` with the web client's watchdog and backoff, the long poll as fallback; while closed, an
   optional 15-minute check raises one "New message" notification with nothing in it, and never opens the store
   (`docs/chat.md`). `FLAG_SECURE` on every chat screen, no keyboard learning, no autofill, no text in a log or a

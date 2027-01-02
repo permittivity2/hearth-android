@@ -103,7 +103,6 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
-import com.silverliningsllc.hearth.chat.core.UnlockWindow
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -134,7 +133,7 @@ private sealed class Route {
 
 /**
  * The Chat tab: the alpha banner on every screen, FLAG_SECURE and no keyboard learning while it is shown, then by the
- * phase -- first use, the lock, the conversations (list, Requests, a thread, a group's page, a safety number, a new
+ * phase -- first use, the conversations (list, Requests, a thread, a group's page, a safety number, a new
  * chat, the settings). Routes hold ids only; the text lives in the engine's encrypted store and on the screen.
  */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -161,12 +160,11 @@ fun ChatRoot(
         fun go(r: Route) { stack = stack + r }
         fun back() { if (stack.size > 1) stack = stack.dropLast(1) }
         fun home() { stack = listOf(Route.List) }
-        // while locked only the alpha page is a place to come back from; the lock itself is not left by Back
+        // until chat is open only the alpha page is a place to come back from
         BackHandler(enabled = stack.size > 1 && (phase == ChatPhase.Ready || route == Route.Alpha)) { back() }
         val live by session.live.collectAsState()
         val flash by session.flash.collectAsState()
         val ready = phase == ChatPhase.Ready
-        val welcome by session.welcome.collectAsState()
         val title = if (!ready && route != Route.Alpha) "Chat" else when (route) {
             Route.Alpha -> "Alpha"
             Route.Settings -> "Chat settings"
@@ -211,28 +209,9 @@ fun ChatRoot(
                     }
                     is ChatPhase.Blocked -> Notice("Chat is off on this phone", p.message)
                     is ChatPhase.NeedsCode -> CodeScreen(session, p.message)
-                    is ChatPhase.Tampered -> {
-                        val scope = rememberCoroutineScope()
-                        var confirm by remember { mutableStateOf(false) }
-                        Notice("Chat's files on this phone were changed outside the app", TamperWords.text) {
-                            Text(p.reason, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("tamper-reason"))
-                            Button(onClick = { scope.launch { session.backToLock() } }, modifier = Modifier.testTag("tamper-back")) { Text("Back to the lock") }
-                            OutlinedButton(onClick = { confirm = true }) { Text("Erase chat on this phone and set it up again") }
-                        }
-                        if (confirm) EraseDialog(onConfirm = { confirm = false; scope.launch { session.forget(); home() } }, onDismiss = { confirm = false })
-                    }
-                    ChatPhase.KeyGone -> {
-                        val scope = rememberCoroutineScope()
-                        var confirm by remember { mutableStateOf(false) }
-                        Notice("Chat cannot be opened", KeyPresence.WORDS) {
-                            Button(onClick = { confirm = true }, modifier = Modifier.testTag("key-gone-reset")) { Text("Set chat up again") }
-                        }
-                        if (confirm) EraseDialog(onConfirm = { confirm = false; scope.launch { session.forget(); home() } }, onDismiss = { confirm = false })
-                    }
                     is ChatPhase.Setup -> SetupScreen(session, p.existing)
-                    is ChatPhase.Locked -> LockScreen(session, p.info)
                     ChatPhase.Reset -> ResetScreen(session)
-                    ChatPhase.Ready -> if (welcome) ChatReadyScreen { session.welcome.value = false } else ReadyScreens(session, route, live, ::go, ::back, ::home, suggest, notify)
+                    ChatPhase.Ready -> ReadyScreens(session, route, live, ::go, ::back, ::home, suggest, notify)
                 }
             }
         }
@@ -775,10 +754,8 @@ private fun SettingsScreen(session: ChatSession, e: ChatEngine, notify: ChatNoti
     var reqs by remember { mutableStateOf(true) }
     var saved by remember { mutableStateOf<String?>(null) }
     var devices by remember { mutableStateOf<List<DeviceRow>?>(null) }
-    var lock by remember { mutableStateOf(e.lockStatus()) }
-    var editLock by remember { mutableStateOf(false) }
-    var changePass by remember { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
+    var confirmAgain by remember { mutableStateOf(false) }
     var notifyOn by remember { mutableStateOf(notify?.on == true) }
     var notifyWords by remember { mutableStateOf<String?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -798,22 +775,6 @@ private fun SettingsScreen(session: ChatSession, e: ChatEngine, notify: ChatNoti
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(enabled = s != null, onClick = { scope.launch { runCatching { e.setSettings(who, reqs) }.onSuccess { s = it; saved = "Saved." }.onFailure { saved = it.chatWords() } } }, modifier = Modifier.testTag("settings-save")) { Text("Save") }
             saved?.let { Text(it, Modifier.padding(start = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
-        }
-        HorizontalDivider()
-        Text("App lock", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-        val l = lock
-        if (l != null) {
-            val kind = when (l.kind?.type()) { PasscodeType.PIN -> "a PIN"; PasscodeType.PASSPHRASE -> "a passphrase"; PasscodeType.ANIMALS -> "animals from the grid"; else -> "your four words" }
-            val win = when (l.window) { UnlockWindow.DAILY -> "once a day"; UnlockWindow.WEEKLY -> "once a week"; else -> "every time you open chat" }
-            Text("Your chat key is $kind; chat asks for it $win, and always after the phone restarts. " +
-                if (l.wipeAfter > 0u) "After ${l.wipeAfter} wrong passcodes in a row, chat on this phone is erased." else "Wrong passcodes never erase anything: each wrong guess past ${CoreFacts.rules.freeAttempts} waits longer.")
-        }
-        if (editLock && l != null) LockSettingForm(e, l.window?.key() ?: "every-open", l.wipeAfter.toInt(), done = { st -> if (st != null) lock = st; editLock = false; saved = if (st != null) "The new lock setting is in place." else saved })
-        else if (changePass && l != null) ChangePasscodeForm(e, session.address(), l.kind?.type() ?: PasscodeType.WORDS, done = { ok -> changePass = false; if (ok) { lock = e.lockStatus(); saved = "Your new four words are in place." } })
-        else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { editLock = true }, modifier = Modifier.testTag("lock-setting")) { Text("Change the lock setting") }
-            OutlinedButton(onClick = { changePass = true }, modifier = Modifier.testTag("change-passcode")) { Text("Make new words") }
-            OutlinedButton(onClick = { scope.launch { session.lockNow() } }, modifier = Modifier.testTag("lock-now")) { Icon(Icons.Default.Lock, null, Modifier.size(16.dp)); Text(" Lock now") }
         }
         HorizontalDivider()
         Text("Notifications", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
@@ -838,67 +799,15 @@ private fun SettingsScreen(session: ChatSession, e: ChatEngine, notify: ChatNoti
         Text("Each phone, browser and terminal you chat from is a device of its own, with its own copy of what it received. History does not move between them.", style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         Text("This phone", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-        Text("Messages are end-to-end encrypted, and kept on this phone encrypted again under your passcode mixed with a key of the phone's secure hardware (Android Keystore). The chat files are left out of backups and phone-to-phone transfers. Chat core ${CoreFacts.version}.", style = MaterialTheme.typography.bodySmall)
+        Text("Messages are end-to-end encrypted, and kept on this phone encrypted again under a key only this phone holds (wrapped by its secure hardware, the Android Keystore). You type nothing for it; the app's Entry Code, if you set one, is what opens the app. The chat files are left out of backups and phone-to-phone transfers. Chat core ${CoreFacts.version}.", style = MaterialTheme.typography.bodySmall)
+        devices?.firstOrNull { it.current }?.let { Text("Name of this phone: " + it.label.ifBlank { session.defaultLabel }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("device-name")) }
         TextButton(onClick = { go(Route.Alpha) }) { Text(CoreFacts.alphaLink) }
         Button(onClick = { confirmForget = true }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error), modifier = Modifier.testTag("forget")) { Text("Forget chat on this phone") }
+        OutlinedButton(onClick = { confirmAgain = true }, modifier = Modifier.testTag("start-again")) { Text("Start again") }
+        Text("Start again erases chat on this phone and sets it up anew as a new device, with a new safety number.", style = MaterialTheme.typography.bodySmall)
     }
     if (confirmForget) EraseDialog(onConfirm = { confirmForget = false; scope.launch { session.forget() } }, onDismiss = { confirmForget = false })
-}
-
-@Composable
-private fun LockSettingForm(e: ChatEngine, window0: String, wipe0: Int, done: (com.silverliningsllc.hearth.chat.core.LockStatus?) -> Unit) {
-    val scope = rememberCoroutineScope()
-    var window by remember { mutableStateOf(window0) }
-    var wipe by remember { mutableStateOf(wipe0) }
-    var error by remember { mutableStateOf<String?>(null) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        WindowChooser(window) { window = it }
-        WipeChooser(wipe) { wipe = it }
-        Row {
-            Button(onClick = { scope.launch { runCatching { e.setLock(windowOf(window), wipe.toUInt()) }.onSuccess { done(it) }.onFailure { error = it.chatWords() } } }, modifier = Modifier.testTag("lock-save")) { Text("Save the lock setting") }
-            TextButton(onClick = { done(null) }) { Text("Cancel") }
-        }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    }
-}
-
-@Composable
-private fun ChangePasscodeForm(e: ChatEngine, address: String, kind: PasscodeType, done: (Boolean) -> Unit) {
-    val scope = rememberCoroutineScope()
-    val old = remember { PasscodeEntryState(kind, confirm = false) }
-    val setup = remember { StrictSetup(CoreFacts.generateWords(), CoreFacts::normaliseWords) }
-    var step by remember { mutableStateOf(setup.step) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("change-passcode-form")) {
-        Text("Your messages stay as they are; only the key that opens them changes. Forgetting the new words loses the messages on this phone.", style = MaterialTheme.typography.bodySmall)
-        Text("Your current key", style = MaterialTheme.typography.titleSmall)
-        PasscodeEntry(old)
-        if (step == SetupStep.WORDS) WordsPanel(setup, address) { step = setup.step }
-        else ConfirmPanel(setup, busy, error, onBack = { setup.lookAgain(); step = setup.step; error = null }) {
-            error = null
-            old.read().let { r ->
-                val cur = r.getOrNull()
-                if (cur == null) { error = "Your current key: " + (r.exceptionOrNull()?.message ?: ""); return@let }
-                busy = true
-                scope.launch {
-                    runCatching { e.changePasscode(cur, com.silverliningsllc.hearth.chat.core.Passcode.Words(setup.line)) }
-                        .onSuccess { done(true) }
-                        .onFailure { x -> error = if (x is com.silverliningsllc.hearth.chat.core.ChatException.WrongPasscode) "That is not your current key." else x.chatWords(); old.reset(); setup.lookAgain(); step = setup.step }
-                    busy = false
-                }
-            }
-        }
-        TextButton(onClick = { done(false) }) { Text("Cancel") }
-    }
-}
-
-/** What "changed outside the app" means (hearth-chat-core 0.1.2). */
-object TamperWords {
-    const val text = "Hearth checks chat's files every time it opens them. This time they did not match what the app last wrote: " +
-        "an older copy was put back (a restored backup), or someone edited them. Nothing was sent anywhere. As a precaution " +
-        "the next passcode attempt waits longer (up to 3 hours); after that the right passcode opens chat again if only the " +
-        "attempt counters were touched. If you did not restore or copy anything, treat this phone as handled by someone else."
+    if (confirmAgain) EraseDialog(onConfirm = { confirmAgain = false; scope.launch { session.startAgain() } }, onDismiss = { confirmAgain = false })
 }
 
 /** The relay asks a second-factor code before it takes this phone's new chat identity (hearthd 0.144.0). */

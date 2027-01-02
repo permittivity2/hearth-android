@@ -118,7 +118,7 @@ class ConnectViewModel(private val graph: HearthGraph, private val target: Conne
 }
 
 @Composable
-fun ConnectScreen(graph: HearthGraph, target: ConnectTarget, onBack: () -> Unit, onDone: () -> Unit = {}) {
+fun ConnectScreen(graph: HearthGraph, target: ConnectTarget, onBack: () -> Unit, onDone: () -> Unit = {}, forceLogin: Boolean = false) {
     val vm: ConnectViewModel = viewModel(key = "connect/${target.baseDomain}", factory = viewModelFactory { initializer { ConnectViewModel(graph, target) } })
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -136,7 +136,7 @@ fun ConnectScreen(graph: HearthGraph, target: ConnectTarget, onBack: () -> Unit,
                 Text("Sign in on your suite's own page. The password never passes through this app; the suite asks whether to allow it.", textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
                 s.discovered.hearthdHint?.let { Text("hearthd $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp)) }
                 Spacer(Modifier.height(24.dp))
-                Button(onClick = { launcher.launch(flow.authorizationIntent(vm.suite, s.discovered.oauth, s.clientId, graph.redirectUri, target.email)) }) { Text("Sign in at login.${target.baseDomain}") }
+                Button(onClick = { launcher.launch(flow.authorizationIntent(vm.suite, s.discovered.oauth, s.clientId, graph.redirectUri, target.email, forceLogin)) }) { Text("Sign in at login.${target.baseDomain}") }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onBack) { Text("Not this suite") }
             }
@@ -159,7 +159,7 @@ fun ConnectScreen(graph: HearthGraph, target: ConnectTarget, onBack: () -> Unit,
         if (s is ConnectState.Done) onDone()
         if (s is ConnectState.Ready && !vm.opened) {
             vm.opened = true
-            launcher.launch(flow.authorizationIntent(vm.suite, s.discovered.oauth, s.clientId, graph.redirectUri, target.email))
+            launcher.launch(flow.authorizationIntent(vm.suite, s.discovered.oauth, s.clientId, graph.redirectUri, target.email, forceLogin))
         }
     }
 }

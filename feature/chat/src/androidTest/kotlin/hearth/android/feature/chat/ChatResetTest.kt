@@ -1,23 +1,14 @@
 package hearth.android.feature.chat
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.qrcode.QRCodeReader
-import com.silverliningsllc.hearth.chat.core.UnlockWindow
 import hearth.android.core.ui.HearthTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -28,7 +19,6 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -37,7 +27,7 @@ import org.junit.runner.RunWith
 import java.security.KeyStore
 
 /**
- * Chat release 1 on the emulator, with the real core and Keystore against the relay stub: the realm's `reset_epoch`
+ * Chat's reset and first use on the emulator, with the real core and Keystore against the relay stub: the realm's `reset_epoch`
  * (hearthd 0.147.0) is simulated by [EpochRealm], which adds it to every answer and refuses a device-add whose
  * `setup_epoch` is not the current one, exactly as the server report describes.
  */
@@ -64,7 +54,7 @@ class EpochRealm(@Volatile var epoch: Int = 1) {
 }
 
 @RunWith(AndroidJUnit4::class)
-class StrictResetTest {
+class ChatResetTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val run = "s" + System.nanoTime()
     private val cleanups = mutableListOf<() -> Unit>()
@@ -87,11 +77,10 @@ class StrictResetTest {
         val base = RelayRig.need(); val me = "e1-$run@example.com"; val realm = EpochRealm(3); val marks = MemMarksA()
         val s = session(base, me, realm, marks)
         s.start(); waitPhase(s) { it is ChatPhase.Setup }
-        s.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u, "test")
+        s.create()
         assertEquals(1, realm.adds.size)
         assertTrue(realm.adds[0], realm.adds[0].contains("\"setup_epoch\":3"))
         assertEquals(3, marks.epoch("example.com"))
-        assertTrue(s.welcome.value)
         assertEquals(ChatPhase.Ready, s.phase.value)
     }
 
@@ -99,8 +88,7 @@ class StrictResetTest {
         val base = RelayRig.need(); val me = "e2-$run@example.com"; val realm = EpochRealm(1); val marks = MemMarksA()
         val s = session(base, me, realm, marks)
         compose.setContent { HearthTheme { ChatRoot(s) } }
-        waitTag("chat-setup")
-        val words = compose.runStrictSetup()
+        compose.runSetup()
         waitTag("chat-new")
         val store = ChatFiles.store(RelayRig.context, "example.com", me)
         assertTrue(store.exists()); assertTrue("the Keystore key exists", keyExists(me)); assertEquals(1, marks.epoch("example.com"))
@@ -112,14 +100,13 @@ class StrictResetTest {
         compose.onNodeWithTag("reset-go").assertTextContains("Set up chat")
         assertFalse("the store file is gone", store.exists())
         assertFalse("the device's own Keystore key is gone", keyExists(me))
-        assertFalse("its marker too", ChatFiles.keyMarker(RelayRig.context, "example.com", me).exists())
+        assertFalse("its wrapped key file too", ChatFiles.keyFile(RelayRig.context, "example.com", me).exists())
         assertNull(marks.epoch("example.com")); assertNull(marks.device("example.com")); assertTrue(marks.resetPending("example.com"))
-        // Set up chat: into the strict setup, and it works under the new epoch
+        // Set up chat: straight to the one-button setup, and it works under the new epoch
         compose.onNodeWithTag("reset-go").performClick()
         waitTag("chat-setup")
         assertFalse(marks.resetPending("example.com"))
-        val again = compose.runStrictSetup()
-        assertTrue("new words, not the old ones", again != words)
+        compose.runSetup()   // the test realm still holds the first identity: the box about another device is ticked
         waitTag("chat-new")
         assertEquals(2, marks.epoch("example.com"))
         assertTrue(realm.adds.last().contains("\"setup_epoch\":2"))
@@ -129,7 +116,7 @@ class StrictResetTest {
         val base = RelayRig.need(); val me = "e3-$run@example.com"; val realm = EpochRealm(1); val marks = MemMarksA()
         val s = session(base, me, realm, marks)
         s.start(); waitPhase(s) { it is ChatPhase.Setup }
-        s.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u, "t")
+        s.create()
         assertEquals(ChatPhase.Ready, s.phase.value)
         realm.changes409 = true
         runCatching { s.engine!!.sync() }
@@ -137,14 +124,15 @@ class StrictResetTest {
         assertFalse(ChatFiles.store(RelayRig.context, "example.com", me).exists()); assertFalse(keyExists(me))
     }
 
-    @Test fun anAccountTheServerHasNoIdentityForIsResetAfterTheUnlock() = runBlocking {
+    @Test fun anAccountTheServerHasNoIdentityForIsResetAfterTheOpen() = runBlocking {
         val base = RelayRig.need(); val me = "e4-$run@example.com"; val realm = EpochRealm(1); val marks = MemMarksA()
         val s = session(base, me, realm, marks)
         s.start(); waitPhase(s) { it is ChatPhase.Setup }
-        s.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u, "t")
-        s.lockNow()
+        s.create()
+        s.onBackground()
+        delay(500)
         realm.identity404 = true
-        runCatching { s.unlock(TW.words(1)) }
+        s.onForeground()
         assertEquals(ChatPhase.Reset, waitPhase(s) { it == ChatPhase.Reset })
         assertFalse(ChatFiles.store(RelayRig.context, "example.com", me).exists()); assertFalse(keyExists(me))
     }
@@ -153,7 +141,7 @@ class StrictResetTest {
         val base = RelayRig.need(); val me = "e5-$run@example.com"; val realm = EpochRealm(1)
         val first = session(base, me, realm)
         first.start(); waitPhase(first) { it is ChatPhase.Setup }
-        first.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u, "t")
+        first.create()
         first.close()
         // the same files, marks that hold no epoch (what the 0.17.x app left): the old format
         val old = session(base, me, realm, MemMarksA())
@@ -166,7 +154,7 @@ class StrictResetTest {
         val base = RelayRig.need(); val me = "e6-$run@example.com"; val realm = EpochRealm(1); val marks = MemMarksA()
         val s = session(base, me, realm, marks)
         s.start(); waitPhase(s) { it is ChatPhase.Setup }
-        s.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u, "t")
+        s.create()
         s.close()
         marks.setResetPending("example.com", true)   // what the 15-minute check does: it only marks
         val next = session(base, me, realm, marks)
@@ -181,66 +169,50 @@ class StrictResetTest {
         assertTrue(waitPhase(third) { it is ChatPhase.Setup } is ChatPhase.Setup)
     }
 
-    @Test fun theTwoButtonsAskTheSystemForTheWordsAndTheSheet() {
-        val base = RelayRig.need(); val me = "e7-$run@example.com"; val realm = EpochRealm(1)
-        val s = session(base, me, realm)
-        var saved: Pair<String, String>? = null; var printed: RecoverySheetData? = null
-        val fake = object : RecoveryActions {
-            override suspend fun save(activity: android.app.Activity, address: String, line: String): SaveResult { saved = address to line; return SaveResult.SAVED }
-            override fun print(activity: android.app.Activity, sheet: RecoverySheetData) { printed = sheet }
-        }
-        compose.setContent { HearthTheme { CompositionLocalProvider(LocalRecoveryActions provides fake) { ChatRoot(s) } } }
+    @Test fun firstUseIsOneSentenceAndOneButtonAndReopensWithNoTyping() {
+        val base = RelayRig.need(); val me = "e8-$run@example.com"; val realm = EpochRealm(1); val marks = MemMarksA()
+        val s = session(base, me, realm, marks)
+        val current = androidx.compose.runtime.mutableStateOf(s)
+        compose.setContent { HearthTheme { ChatRoot(current.value) } }
         waitTag("chat-setup")
-        val words = compose.shownWords()
-        compose.onNodeWithTag("save-words").performScrollTo().performClick()
-        compose.waitUntil(10_000) { saved != null }
-        assertEquals(me to words, saved)
-        waitTag("save-said"); compose.onNodeWithTag("save-said").assertTextContains("Saved.", substring = true)
-        compose.onNodeWithTag("print-sheet").performScrollTo().performClick()
-        compose.waitUntil(10_000) { printed != null }
-        val sheet = printed!!
-        assertEquals("Hearth chat recovery sheet", sheet.title)
-        assertEquals(words.split(" "), sheet.words)
-        assertEquals("hearth-words:v1:" + words.replace(" ", "-"), sheet.qrPayload)
-        assertTrue(sheet.madeOn, sheet.madeOn.contains(me) && sheet.madeOn.startsWith("Made on "))
-        // the words are never put anywhere else by the screen: no "save as a note", no share to a chat app
-        assertEquals(0, compose.onAllNodesWithText("Save as a note").fetchSemanticsNodes().size)
+        compose.onNodeWithTag("setup-title").assertTextContains("Private chat")
+        compose.onNodeWithTag("setup-sentence").assertTextContains("Only the people in a chat can read it. Not even example.com.")
+        assertEquals("nothing to type: no text field on the screen", 0, compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).fetchSemanticsNodes().size)
+        compose.runSetup()
+        waitTag("chat-new")
+        assertTrue(ChatFiles.keyFile(RelayRig.context, "example.com", me).exists())
+        assertTrue(keyExists(me))
+        // the process dies (a new session over the same files): chat opens by itself, no typing, no lock screen
+        s.close()
+        val s2 = session(base, me, realm, marks)
+        current.value = s2
+        waitTag("chat-new")
+        assertEquals(0, compose.onAllNodesWithTag("chat-setup").fetchSemanticsNodes().size)
+        assertEquals(ChatPhase.Ready, s2.phase.value)
     }
 
-    @Test fun thePrintedSheetHoldsTheWordsAndAQrThatReadsBackAsThePayload() {
-        val words = TW.text(7).split(" ")
-        val sheet = CoreFacts.sheet(words, "ann@example.com", "2026-12-31")
-        assertEquals("hearth-words:v1:" + words.joinToString("-"), sheet.qrPayload)
-        val bmp = Bitmap.createBitmap(595, 842, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.WHITE) }
-        SheetDraw.draw(Canvas(bmp), 595f, sheet)
-        val px = IntArray(bmp.width * bmp.height); bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-        val read = QRCodeReader().decode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(bmp.width, bmp.height, px))))
-        assertEquals("the QR on the sheet reads back as exactly the payload", sheet.qrPayload, read.text)
-        // and the PDF a share or print service gets is a real PDF
-        val pdf = SheetDraw.pdfBytes(sheet)
-        assertEquals("%PDF", String(pdf, 0, 4)); assertTrue(pdf.size > 1000)
-        // the payload scans back into the same words through the core
-        assertEquals(words, com.silverliningsllc.hearth.chat.core.parseRecoveryQr(read.text))
+    @Test fun backgroundAndBackAreInvisible() = runBlocking {
+        val base = RelayRig.need(); val me = "e9-$run@example.com"; val realm = EpochRealm(1)
+        val s = session(base, me, realm)
+        s.start(); waitPhase(s) { it is ChatPhase.Setup }
+        s.create()
+        assertEquals(ChatPhase.Ready, s.phase.value)
+        s.onBackground()
+        waitPhase(s) { it == ChatPhase.Loading }
+        assertFalse("the store is closed in memory", s.engine!!.info().open)
+        s.onForeground()
+        assertEquals("open again with no typing", ChatPhase.Ready, waitPhase(s) { it == ChatPhase.Ready })
+        assertTrue(s.engine!!.info().open)
     }
 
-    @Test fun savingWithNoPasswordManagerCopiesTheWordsMarkedSensitiveAndSaysSo() {
-        var result: SaveResult? = null
-        compose.setContent { HearthTheme { } }
-        compose.runOnIdle { }
-        runBlocking { result = SystemRecoveryActions.save(compose.activity, "ann@example.com", TW.text(3)) }
-        // on an emulator without a provider: COPIED; with one: SAVED or CANCELLED. Never a crash, never a note.
-        assertNotNull(result)
-        if (result == SaveResult.COPIED) {
-            var clip: String? = null
-            compose.activity.runOnUiThread {
-                val cm = compose.activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clip = cm.primaryClip?.getItemAt(0)?.text?.toString()
-                if (android.os.Build.VERSION.SDK_INT >= 33) assertTrue(cm.primaryClipDescription?.extras?.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE) == true)
-                cm.clearPrimaryClip()
-            }
-            compose.waitUntil(5_000) { clip != null }
-            assertEquals(TW.text(3), clip)
-        }
-        println("save result on this emulator: $result")
+    @Test fun startAgainMakesANewDevice() = runBlocking {
+        val base = RelayRig.need(); val me = "e10-$run@example.com"; val realm = EpochRealm(1); val marks = MemMarksA()
+        val s = session(base, me, realm, marks)
+        s.start(); waitPhase(s) { it is ChatPhase.Setup }
+        s.create()
+        val first = marks.device("example.com")
+        s.startAgain()
+        assertEquals(ChatPhase.Ready, waitPhase(s) { it == ChatPhase.Ready })
+        assertTrue("a new device id", marks.device("example.com") != null && marks.device("example.com") != first)
     }
 }

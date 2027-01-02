@@ -382,6 +382,31 @@ class EntryCodeFlowTest {
         assertEquals(EntryResult.Opened, vault.check(EntryKind.FOODS, "", listOf("pizza", "apple", "cake", "corn")))
     }
 
+    @Test fun theKindChooserIsAnEvenTwoByTwo() {
+        setup { _, _, _ -> }
+        val r = EntryKind.entries.map { compose.onNodeWithTag("kind-${it.key}").fetchSemanticsNode().boundsInRoot }
+        val w = r.map { it.width }; val h = r.map { it.height }
+        assertTrue("four equal widths (within a pixel): $w", w.max() - w.min() <= 1.5f)
+        assertTrue("four equal heights: $h", h.max() - h.min() <= 1.5f)
+        assertEquals("two rows", 2, r.map { Math.round(it.top) }.toSet().size)
+        assertEquals("two columns", 2, r.map { Math.round(it.left) }.toSet().size)
+        assertEquals(listOf("Characters", "Animals", "Cars and things that go", "Foods"), EntryKind.entries.map { it.label })
+    }
+
+    @Test fun forgotItAsksTheSuiteForThePasswordAgainAndAnIgnoringSuiteStillWorks() {
+        val suite = hearth.android.core.api.Suite.of("example.com")
+        val oauth = hearth.android.core.auth.OAuthMetadata(issuer = "https://login.example.com", authorizationEndpoint = "https://login.example.com/oauth/authorize", tokenEndpoint = "https://login.example.com/oauth/token")
+        val plain = hearth.android.core.auth.AuthFlow.buildRequest(suite, oauth, "client1", "com.x:/cb", "ann@example.com").toUri()
+        assertNull("an ordinary sign-in sends no prompt", plain.getQueryParameter("prompt"))
+        val forced = hearth.android.core.auth.AuthFlow.buildRequest(suite, oauth, "client1", "com.x:/cb", "ann@example.com", forceLogin = true).toUri()
+        assertEquals("login", forced.getQueryParameter("prompt"))
+        // everything else is the same request (PKCE, the resource, the hint): a suite that ignores `prompt` sees an ordinary one
+        assertEquals(plain.getQueryParameter("code_challenge_method"), forced.getQueryParameter("code_challenge_method"))
+        assertEquals("S256", forced.getQueryParameter("code_challenge_method"))
+        assertEquals(plain.getQueryParameter("resource"), forced.getQueryParameter("resource"))
+        assertEquals("ann@example.com", forced.getQueryParameter("login_hint"))
+    }
+
     // ---- Settings ---------------------------------------------------------------------------------------------------------------
 
     @Test fun settingsShowsTheSwitchTheTimeoutAndTheHiddenLockSentence() {

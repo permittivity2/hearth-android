@@ -8,6 +8,8 @@ android {
     namespace = "hearth.android.feature.drive"
     compileSdk = 37
     defaultConfig {
+        // the AppAuth redirect activity (from :core:auth) needs a scheme when this module's test manifest is merged
+        manifestPlaceholders["appAuthRedirectScheme"] = "hearth.auth.test"
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")

@@ -6,9 +6,12 @@ own screen lock (the phone's lock is the phone's business). It is **optional**, 
 
 ## Setting one
 After signing in the app asks once: **Set an Entry Code** or **Not now**. Settings > Entry Code does the same later, and
-turns it off (it asks for the code first). A person who had the old fingerprint/face lock on is asked once after the update.
+turns it off (it asks for the code first). **Signing out of the last account by any route (the person's or the suite's) clears
+the code**; the next sign-in offers a new one. A person who had the old fingerprint/face lock on is asked once after the update.
 
 You choose the kind when you set it, and type or pick it twice:
+
+The four kinds are an even 2 x 2 of equal buttons: Characters, Animals, Cars and things that go, Foods.
 
 - **Characters**: 4 to 32.
 - **Animals**, **Cars and things that go** or **Foods**: 4 to 10 pictures, picked in order, from a grid of 24 (6 across, 4
@@ -44,7 +47,8 @@ friend out; it is not the protection of the data: anyone who knows the password 
 
 ## Forgot it?
 On the code screen, **Forgot it?** signs in again through the app's ordinary sign-in (the browser: password and second
-factor) and then lets you choose a **new** Entry Code. Nothing is lost and the app is not installed again. Until then the
+factor; the request carries `prompt=login`, asking the suite to ask for the password even when the browser still has a
+session, and a suite that ignores it behaves as an ordinary sign-in) and then lets you choose a **new** Entry Code. Nothing is lost and the app is not installed again. Until then the
 app shows only the code screen.
 
 ## While locked
@@ -63,3 +67,8 @@ name is the fallback. The default and the maximum timeout come from `app.entry_c
 stored code and wait; injectable clocks), `EntryPictures.kt` (the three grids), `EntryWidgets.kt` (the grid, the dots, the
 hidden-lock modifier), `EntryScreens.kt` (setup, offer, the gate, Settings). `lock/AppLock.kt` decides when it asks.
 Tests: `app/src/test/.../entry/` (JVM) and `app/src/androidTest/.../entry/EntryCodeFlowTest.kt` (emulator).
+
+## With chat (0.20.0)
+Chat no longer has a lock of its own: its store opens with the phone's device key (`docs/chat.md`), and the Entry Code is
+the only thing the person types to get in. While the code is being asked, chat opens nothing (no key in memory); the
+hidden lock and the time away close the chat store in memory, and the right code opens it again.

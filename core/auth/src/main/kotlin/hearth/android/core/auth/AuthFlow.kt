@@ -33,15 +33,13 @@ class AuthFlow(context: Context) {
             .build(),
     )
 
-    /** The Intent that opens the login in a Custom Tab; launch it for a result and hand the result to [parse]. */
-    fun authorizationIntent(suite: Suite, oauth: OAuthMetadata, clientId: String, redirectUri: String, loginHint: String?): Intent {
-        val config = AuthorizationServiceConfiguration(Uri.parse(oauth.authorizationEndpoint), Uri.parse(oauth.tokenEndpoint), oauth.registrationEndpoint?.let(Uri::parse))
-        val b = AuthorizationRequest.Builder(config, clientId, ResponseTypeValues.CODE, Uri.parse(redirectUri))
-            .setScope(Scopes.ASKED)
-            .setAdditionalParameters(mapOf("resource" to suite.apiBase.toString().removeSuffix("/")))
-        if (!loginHint.isNullOrBlank()) b.setLoginHint(loginHint)
-        return service.getAuthorizationRequestIntent(b.build())
-    }
+    /**
+     * The Intent that opens the login in a Custom Tab; launch it for a result and hand the result to [parse].
+     * [forceLogin] adds `prompt=login`: the suite is asked to ask for the password (and second factor) again even when
+     * the browser holds a session ("Forgot it?" on the Entry Code screen). A suite that ignores the parameter still works.
+     */
+    fun authorizationIntent(suite: Suite, oauth: OAuthMetadata, clientId: String, redirectUri: String, loginHint: String?, forceLogin: Boolean = false): Intent =
+        service.getAuthorizationRequestIntent(buildRequest(suite, oauth, clientId, redirectUri, loginHint, forceLogin))
 
     /** What came back: the code with its verifier, a denial, or nothing. */
     sealed interface Result {
@@ -66,4 +64,17 @@ class AuthFlow(context: Context) {
     }
 
     fun dispose() = service.dispose()
+
+    companion object {
+        /** The authorization request itself (PKCE S256, the API as the resource); pure apart from AppAuth's own builder. */
+        fun buildRequest(suite: Suite, oauth: OAuthMetadata, clientId: String, redirectUri: String, loginHint: String?, forceLogin: Boolean = false): AuthorizationRequest {
+            val config = AuthorizationServiceConfiguration(Uri.parse(oauth.authorizationEndpoint), Uri.parse(oauth.tokenEndpoint), oauth.registrationEndpoint?.let(Uri::parse))
+            val b = AuthorizationRequest.Builder(config, clientId, ResponseTypeValues.CODE, Uri.parse(redirectUri))
+                .setScope(Scopes.ASKED)
+                .setAdditionalParameters(mapOf("resource" to suite.apiBase.toString().removeSuffix("/")))
+            if (!loginHint.isNullOrBlank()) b.setLoginHint(loginHint)
+            if (forceLogin) b.setPrompt(AuthorizationRequest.Prompt.LOGIN)
+            return b.build()
+        }
+    }
 }

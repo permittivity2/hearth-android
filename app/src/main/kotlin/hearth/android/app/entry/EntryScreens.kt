@@ -43,10 +43,13 @@ import kotlinx.coroutines.delay
 fun KindChooser(draft: EntryDraft, onChange: () -> Unit = {}) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("What kind of code?", style = MaterialTheme.typography.labelLarge)
+        // an even 2 x 2 of equal buttons
         EntryKind.entries.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 pair.forEach { k ->
-                    FilterChip(selected = draft.kind == k, onClick = { if (draft.kind != k) { draft.kind = k; draft.clear(); onChange() } }, label = { Text(k.label) }, modifier = Modifier.testTag("kind-${k.key}"))
+                    FilterChip(selected = draft.kind == k, onClick = { if (draft.kind != k) { draft.kind = k; draft.clear(); onChange() } },
+                        label = { Text(k.label, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
+                        modifier = Modifier.weight(1f).height(56.dp).testTag("kind-${k.key}"))
                 }
             }
         }

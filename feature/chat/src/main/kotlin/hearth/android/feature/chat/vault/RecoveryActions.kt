@@ -1,4 +1,4 @@
-package hearth.android.feature.chat
+package hearth.android.feature.chat.vault
 
 import android.app.Activity
 import android.content.ClipData

@@ -1,25 +1,13 @@
 package hearth.android.feature.chat
 
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.silverliningsllc.hearth.chat.core.ChatException
-import com.silverliningsllc.hearth.chat.core.Passcode
-import com.silverliningsllc.hearth.chat.core.UnlockWindow
-import hearth.android.core.ui.HearthTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -38,20 +26,6 @@ class ReviewFixesTest {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) { val p = s.phase.value; if (ok(p)) return p; delay(100) }
         return s.phase.value
-    }
-
-    /** (2) The animal passcode: only the count shows and is spoken; "Show my picks" (off by default) shows the order. */
-    @Test fun theAnimalPicksAreHiddenUnlessAsked() {
-        val picks = mutableStateListOf<String>()
-        compose.setContent { HearthTheme { AnimalGrid(picks, 10, "Pick your animals") } }
-        for (a in listOf("owl", "frog", "lion")) compose.onNodeWithTag("animal-$a").performClick()
-        compose.onNodeWithTag("animal-picks").assertTextContains("3 of", substring = true)
-        val line = compose.onNodeWithTag("animal-picks").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text)!!.joinToString { it.text }
-        assertFalse("no animal named while hidden: $line", line.contains("Owl") || line.contains("Frog") || line.contains("Lion"))
-        assertNull("TalkBack hears no pick state", compose.onNodeWithTag("animal-owl").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
-        compose.onNodeWithTag("show-picks").performClick()
-        compose.onNodeWithTag("animal-picks").assertTextContains("1. Owl", substring = true)
-        assertEquals("picked, number 1", compose.onNodeWithTag("animal-owl").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
     }
 
     /** (3) An identity check that fails (not a 404) blocks the setup instead of offering a silent new identity. */
@@ -81,7 +55,7 @@ class ReviewFixesTest {
             marks = marks, apiBase = base, liveUrl = "ws://127.0.0.1:1/api/live")
         cleanups.add { s.close(); ChatFiles.erase(RelayRig.context, "example.com", me) }
         s.start(); waitPhase(s) { it is ChatPhase.Setup }
-        s.create(TW.words(1), UnlockWindow.EVERY_OPEN, 0u, "test")
+        s.create()
         val id = marks.device("example.com")!!
         down = true
         assertFalse("the relay did not confirm", s.forget())
@@ -97,23 +71,29 @@ class ReviewFixesTest {
         assertTrue("revoked on the relay: $devices", Regex("\"device_id\":\"$id\"[^}]*\"revoked_at\":\"").containsMatchIn(devices))
     }
 
-    /** (6) The Keystore key gone while the store is here: said plainly, no attempt counted, never a wipe. */
-    @Test fun aGoneKeyIsSaidAndNeverCounted() = runBlocking {
+    /** The Keystore key gone while the store is here: no typing can help; chat is reset and set up again, never a wipe by surprise. */
+    @Test fun aGoneKeyLeadsToTheResetScreen() = runBlocking {
         val base = RelayRig.need()
-        val d = Dev("cat-$run@example.com", base, run).also { cleanups.add { it.cleanup() } }
-        val pin = TW.words(1)
-        d.engine.create(pin, UnlockWindow.EVERY_OPEN, 5u)
-        d.engine.lockSoft()
-        assertTrue("the marker was written when the key was made", d.marker.exists())
-        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(d.alias)
-        assertTrue(d.secret.isGone())
-        repeat(7) {
-            val e = runCatching { d.engine.unlock(pin) }.exceptionOrNull()
-            assertTrue("Platform(key gone): $e", e is ChatException.Platform && e.reason.contains(KeystoreSecret.KEY_GONE))
-        }
-        val st = d.engine.info()
-        assertTrue("the store is still there (no wipe)", st.exists)
-        assertEquals("no attempt counted", 0u, st.status!!.failed)
-        assertFalse("no new key was made", KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(d.alias))
+        val me = "cat-$run@example.com"
+        val marks = MemMarksA()
+        fun session() = ChatSession(RelayRig.context, "example.com", addressOf = { me }, http = { RelayRig.http(me) }, marks = marks, apiBase = base, liveUrl = "ws://127.0.0.1:1/api/live")
+        val s = session()
+        cleanups.add { s.close(); ChatFiles.erase(RelayRig.context, "example.com", me) }
+        s.start(); waitPhase(s) { it is ChatPhase.Setup }
+        s.create()
+        assertEquals(ChatPhase.Ready, waitPhase(s) { it == ChatPhase.Ready })
+        assertTrue(ChatFiles.keyFile(RelayRig.context, "example.com", me).exists())
+        s.close()
+        // the phone's Keystore key (and so the wrapped key) is gone: the next start cannot open the store
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ChatFiles.keyAlias("example.com", me))
+        val s2 = session()
+        cleanups.add { s2.close() }
+        s2.start()
+        assertEquals(ChatPhase.Reset, waitPhase(s2) { it == ChatPhase.Reset })
+        assertFalse("the store is erased", ChatFiles.store(RelayRig.context, "example.com", me).exists())
+        assertFalse("and the wrapped key", ChatFiles.keyFile(RelayRig.context, "example.com", me).exists())
+        // the one button leads straight to the one-button setup
+        s2.acceptReset()
+        assertTrue(waitPhase(s2) { it is ChatPhase.Setup } is ChatPhase.Setup)
     }
 }

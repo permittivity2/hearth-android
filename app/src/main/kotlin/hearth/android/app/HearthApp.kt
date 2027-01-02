@@ -72,6 +72,8 @@ class AccountGraph internal constructor(
     private val userAgent: String,
     private val indexPrefs: android.content.SharedPreferences,
     onSignedOut: (String) -> Unit,
+    /** False while the Entry Code is being asked: chat opens nothing until the app opens. */
+    private val gateOpen: () -> Boolean = { true },
 ) {
     val sessions = SessionManager(store, tokenEndpoint, baseDomain, onSignedOut)
     val session: StoredSession? get() = sessions.session
@@ -146,7 +148,7 @@ class AccountGraph internal constructor(
     val chat: ChatSession get() = synchronized(this) {
         chatRef ?: ChatSession(app, baseDomain, addressOf = { _address.value.takeIf { '@' in it } }, http = { client().http },
             marks = PrefsChatMarks(app.getSharedPreferences(PrefsChatMarks.FILE, android.content.Context.MODE_PRIVATE)),
-            tokensEncrypted = { tokensSafe }).also { chatRef = it }
+            gateOpen = gateOpen, realmName = { _account.value?.realmName }, tokensEncrypted = { tokensSafe }).also { chatRef = it }
     }
     val chatIfStarted: ChatSession? get() = chatRef
 
@@ -280,7 +282,7 @@ class HearthGraph(private val app: Application) {
     /** The last index and account answer of each suite, kept so the app opens without a network (nothing secret in them). */
     private val indexPrefs = app.getSharedPreferences("hearth-index", Context.MODE_PRIVATE)
 
-    private fun accountOf(baseDomain: String) = AccountGraph(app, baseDomain, tokenStore, tokenEndpoint, plainHttp, userAgent, indexPrefs, ::signedOutBySuite)
+    private fun accountOf(baseDomain: String): AccountGraph = AccountGraph(app, baseDomain, tokenStore, tokenEndpoint, plainHttp, userAgent, indexPrefs, ::signedOutBySuite, gateOpen = { !lock.isLockedNow() })
 
     private val _accounts = MutableStateFlow(tokenStore.sessions().map { accountOf(it.baseDomain) })
     /** Every attached account, in the order attached. */
@@ -320,7 +322,7 @@ class HearthGraph(private val app: Application) {
     val lock = AppLock(LockPolicy { entryTimeoutMillis() }, enabled = { entry.hasCode() && _accounts.value.isNotEmpty() })
 
     /** The right code was given (or a new one chosen): the app opens; notifications made while locked go. */
-    fun opened() { lock.unlocked(); notifier.clearPrivate() }
+    fun opened() { lock.unlocked(); notifier.clearPrivate(); _accounts.value.forEach { it.chatIfStarted?.onForeground() } }
 
     /** The Entry Code was set, changed or removed in Settings: the lock follows. */
     fun entryChanged() { if (entry.hasCode()) lock.unlocked() else lock.settingChanged() }
@@ -385,8 +387,7 @@ class HearthGraph(private val app: Application) {
         a.sessions.revokeAndSignOut()
         a.purge()
         notifier.cancelAccount(baseDomain)
-        // the last account signed out by the person: the code has nothing left to guard; the next sign-in offers one again
-        if (_accounts.value.isEmpty()) entry.reset()
+
     }
 
     /** The active account's detach (Settings' "Sign out"). */
@@ -407,7 +408,8 @@ class HearthGraph(private val app: Application) {
             tokenStore.setActive(next?.baseDomain)
             _active.value = next
         }
-        if (_accounts.value.isEmpty()) { jobs.cancelAll(); lock.reset() }
+        // the last account gone (a sign-out by the person or by the suite): the Entry Code has nothing left to guard; the next sign-in offers a new one
+        if (_accounts.value.isEmpty()) { jobs.cancelAll(); lock.reset(); entry.reset() }
     }
 
     /** Settings changed: the poll follows the interval, the lock its switch. */
