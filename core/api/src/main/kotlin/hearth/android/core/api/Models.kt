@@ -26,9 +26,25 @@ data class Account(
     val token: TokenInfo? = null,
     /** hearthd 0.120: "Your space" -- mail and drive use against the limit that holds, ready to draw (`docs/api.md`). */
     val space: Space? = null,
+    /** The realm's own name ("MailMasker"), set by an administrator; null on an older suite (hearthd before the Vault model). */
+    @SerialName("realm_name") val realmName: String? = null,
+    /** What the suite says about the phone app; only `entry_code` is read here. */
+    val app: AccountApp? = null,
 ) {
+    /** The Entry Code's numbers from the suite, or the defaults (15 minutes, 28 days) when it sends none. */
+    val entryCodeRules: EntryCodeRules get() = app?.entryCode ?: EntryCodeRules()
     val isAdmin: Boolean get() = "admin" in roles
 }
+
+@Serializable
+data class AccountApp(@SerialName("entry_code") val entryCode: EntryCodeRules? = null)
+
+/** The realm's Entry Code settings: the default timeout and the longest a person may choose, in minutes. */
+@Serializable
+data class EntryCodeRules(
+    @SerialName("default_timeout_minutes") val defaultTimeoutMinutes: Long = 15,
+    @SerialName("max_timeout_minutes") val maxTimeoutMinutes: Long = 40_320,
+)
 
 @Serializable
 data class Limit(@SerialName("limit_mb") val limitMb: Long? = null, @SerialName("own_limit") val ownLimit: Boolean = false, val over: Boolean = false)

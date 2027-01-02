@@ -44,10 +44,10 @@ one notification (sender, subject), grouped under *New mail*; tapping one opens 
 resets the bookmark quietly. The check also puts the new headers in the cache. *Check now* in Settings runs one.
 
 ## The lock
-On by default after the first sign-in where the phone has a screen lock (fingerprint, face, PIN, pattern or
-password: `BiometricPrompt` with the device credential as the fallback). The app asks at a cold start and when it
-comes back after five minutes in the background; Settings turns it off. A phone with no screen lock cannot lock the
-app and Settings says so.
+The app's lock is the **Entry Code** (0.19.0; `docs/entry-code.md`): optional, a short code or a few pictures, and
+nothing else opens the app (the old fingerprint/face/phone-PIN lock is gone). It is asked at a cold start, after the
+entry timeout away (15 minutes by default) and after the hidden lock. While locked, a notification for new mail says
+only "New mail" and a count.
 
 ## The quick view
 An image or a PDF in the drive, or an attachment of a message, opens in the app: the bytes are streamed once into the

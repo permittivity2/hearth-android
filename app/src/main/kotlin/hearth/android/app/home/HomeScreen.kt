@@ -137,6 +137,7 @@ object SettingsRoutes {
     const val IDENTITIES = "settings/identities"
     const val IDENTITY = "settings/identity?id={id}"
     const val AI = "settings/ai"
+    const val ENTRY = "settings/entry"
     fun identity(id: Long) = "settings/identity?id=$id"
 }
 
@@ -392,6 +393,9 @@ private fun HomeTabs(graph: HearthGraph, acct: AccountGraph, index: AbilityIndex
             // Settings' own screens (0.8.0): the block list, the identities, the AI approvals -- in the app, over the API
             val settingsSource = AccountSettingsSource.of({ acct.client() }, { acct.index.value.hasMailIdentities })
             composable(SettingsRoutes.BLOCKED) { BlockedScreen(settingsSource, onBack = { nav.popBackStack() }) }
+            composable(SettingsRoutes.ENTRY) {
+                hearth.android.app.entry.EntryCodeScreen(graph.entry, graph.entryRules().defaultTimeoutMinutes, graph.entryRules().maxTimeoutMinutes, onBack = { nav.popBackStack() }, onChanged = { graph.entryChanged() })
+            }
             composable(SettingsRoutes.AI) { AiApprovalsScreen(settingsSource, onBack = { nav.popBackStack() }) }
             composable(SettingsRoutes.IDENTITIES) { entry ->
                 val vm: IdentitiesViewModel = androidx.lifecycle.viewmodel.compose.viewModel(entry, factory = androidx.lifecycle.viewmodel.viewModelFactory { initializer { IdentitiesViewModel(settingsSource) } })

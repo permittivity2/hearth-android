@@ -8,7 +8,7 @@ carries a dot, and every such change shows at once while the suite confirms it),
 upload -- big files in parts where the suite takes them -- share links through Android's share sheet, files sent
 to it from other apps, images and PDFs opened in the app) and your notes (search, read, edit, write, share as
 text; text sent from other apps becomes a note), your contacts and your calendar (0.7.0, below), the suite's one search as its own tab, each list kept on the phone
-so it opens at once; a check for new mail in the background with one notification per message; a biometric lock;
+so it opens at once; a check for new mail in the background with one notification per message; an optional Entry Code (code or pictures) that opens the app;
 a Dark / Light / as-the-phone theme; and **Hearth Chat** (0.17.0, ALPHA): end-to-end encrypted conversations with its
 own passcode lock (below, and `docs/chat.md`). Native Kotlin, Jetpack
 Compose, Material 3, in the suite's skin. AGPL-3.0, like hearthd.
@@ -32,8 +32,8 @@ suite -- a fork sets its own name, colours, default suite and package in one fil
   lists. Every error on screen is the API's own sentence.
 - **On the phone**: Room keeps each list's last answer (the newest headers per folder, the notes, the drive's
   listings), the outbox and the background check's bookmarks; WorkManager sends the outbox and checks for new mail
-  every 15 minutes (`mail-changes` when the suite has it, else `mail-list` by UID); `BiometricPrompt` locks the app
-  after five minutes away. `docs/offline-and-background.md`.
+  every 15 minutes (`mail-changes` when the suite has it, else `mail-list` by UID); the optional Entry Code
+  is asked after the entry timeout away (`docs/entry-code.md`). `docs/offline-and-background.md`.
 - **Changes show at once**: reading, marking unread, moving, archiving and deleting mail change the list, the
   folder's unread badge and the phone's copy before the suite answers (`MailLive`, a bus the mail screens share);
   the suite is asked after, and a refusal puts the message back with the suite's sentence.

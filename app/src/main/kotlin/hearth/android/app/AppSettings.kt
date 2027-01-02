@@ -10,10 +10,6 @@ data class Settings(
     /** Minutes between checks for new mail; 0 = off. */
     val pollMinutes: Int = 15,
     val notifyNewMail: Boolean = true,
-    /** The biometric lock: on by default after the first sign-in; off where the device has nothing to lock with. */
-    val lockEnabled: Boolean = true,
-    /** Seconds in the background before the app asks for the unlock again. */
-    val lockAfterSeconds: Int = 300,
     /** Dark, Light, or whatever the phone is set to (the default). */
     val theme: ThemeChoice = ThemeChoice.SYSTEM,
 ) {
@@ -46,14 +42,18 @@ class AppSettings(private val prefs: SharedPreferences) {
     private fun read() = Settings(
         pollMinutes = prefs.getInt(POLL, 15),
         notifyNewMail = prefs.getBoolean(NOTIFY, true),
-        lockEnabled = prefs.getBoolean(LOCK, true),
-        lockAfterSeconds = prefs.getInt(LOCK_AFTER, 300),
         theme = ThemeChoice.of(prefs.getString(THEME, null)),
     )
 
+    /**
+     * Whether the old biometric/phone-PIN lock (removed in 0.19.0) was on before this update (it was on unless switched off, and only an install with an account could have had it): the offer of an Entry Code says
+     * so once. The stored switch is left as it was and never read for anything else.
+     */
+    fun oldLockWasOn(hadAccounts: Boolean): Boolean = hadAccounts && prefs.getBoolean(LOCK, true)
+
     fun update(change: (Settings) -> Settings) {
         val s = change(_state.value)
-        prefs.edit().putInt(POLL, s.pollMinutes).putBoolean(NOTIFY, s.notifyNewMail).putBoolean(LOCK, s.lockEnabled).putInt(LOCK_AFTER, s.lockAfterSeconds).putString(THEME, s.theme.key).apply()
+        prefs.edit().putInt(POLL, s.pollMinutes).putBoolean(NOTIFY, s.notifyNewMail).putString(THEME, s.theme.key).apply()
         _state.value = s
     }
 

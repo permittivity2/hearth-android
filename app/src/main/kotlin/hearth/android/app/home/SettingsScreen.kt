@@ -34,7 +34,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import hearth.android.app.BuildConfig
 import hearth.android.app.HearthGraph
 import hearth.android.app.Settings
-import hearth.android.app.lock.lockUnavailableReason
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.DropdownMenu
@@ -154,11 +153,10 @@ fun SettingsScreen(graph: HearthGraph, acct: AccountGraph, onAbout: () -> Unit, 
             if (checked) Text("Checking in the background; new messages are notified.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
-            SectionLabel("Lock")
-            val lockReason = lockUnavailableReason(context)
-            SwitchRow("Lock the app", checked = settings.lockEnabled && lockReason == null, enabled = lockReason == null,
-                subtitle = lockReason ?: "Your fingerprint, face or the phone's screen lock is asked when the app opens and after ${settings.lockAfterSeconds / 60} minutes in the background.",
-                onChange = { on -> graph.settings.update { it.copy(lockEnabled = on) }; graph.settingsChanged() })
+            SectionLabel("Entry Code")
+            val codeOn by graph.entry.enabled.collectAsStateWithLifecycle()
+            ListRow("Entry Code", subtitle = if (codeOn) "On. It opens this app and nothing else does. Tap to change it, its timeout or turn it off." else "Off. A short code or a few pictures that open this app. Tap to set one.",
+                modifier = Modifier.clickable { onOpen(SettingsRoutes.ENTRY) }.testTag("settings-entry"))
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
             SectionLabel("On this phone")

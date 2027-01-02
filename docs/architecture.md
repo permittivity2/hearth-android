@@ -47,8 +47,9 @@ person's data beyond what they download; every screen asks the API and shows its
   link from an Intent), `OnboardingScreen` (three ways in), `ConnectScreen`/`ConnectViewModel` (the sign-in steps),
   `HomeScreen` (the bottom bar from the index, the nested graphs), `SettingsScreen`/`AboutScreen`,
   `MediaStoreDownloader` (Downloads/Hearth with notifications), `ShareReceiverActivity` (the share sheet),
-  `AppSettings` (the poll interval, notifications, the lock), `lock/` (`LockPolicy` -- a cold start and five minutes
-  in the background -- `AppLock`, the `LockScreen` over `BiometricPrompt`), `work/` (`OutboxWorker`,
+  `AppSettings` (the poll interval, notifications), `lock/` (`LockPolicy` -- a cold start, the entry timeout
+  away, the hidden lock -- and `AppLock`), `entry/` (the Entry Code: `EntryVault`, `EntryLogic`, the screens and
+  the picture grids; `docs/entry-code.md`), `work/` (`OutboxWorker`,
   `MailPollWorker`, `BackgroundJobs`, `MailNotifier`: one notification per new message, grouped, opening it).
   `core/ui`'s `QuickViewScreen` shows images and PDFs in the app; `CacheAgeLine` says where a list came from.
 

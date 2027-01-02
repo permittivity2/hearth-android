@@ -8,15 +8,25 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import hearth.android.app.lock.LockScreen
-import hearth.android.app.lock.canLock
-import hearth.android.app.lock.promptUnlock
+import hearth.android.app.entry.EntryGate
+import hearth.android.app.entry.EntryOffer
+import hearth.android.app.entry.EntrySetup
+import hearth.android.app.entry.hiddenLock
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,13 +42,14 @@ import hearth.android.core.ui.Skin
 /** A message a notification asked to open, of the account [baseDomain]. */
 data class OpenMessage(val baseDomain: String, val mailbox: String, val uid: Long)
 
-/** A FragmentActivity for BiometricPrompt's sake; Compose does not mind. */
+/** A FragmentActivity (the OAuth redirect and the system's fragments want one); Compose does not mind. */
 class MainActivity : FragmentActivity() {
     /** A connect link that opened the app, waiting for the onboarding to take it. */
     private val pendingLink = mutableStateOf<ConnectTarget?>(null)
     /** A message to open (a notification was tapped), waiting for the home screen. */
     private val pendingOpen = mutableStateOf<OpenMessage?>(null)
-    private val lockProblem = mutableStateOf<String?>(null)
+    /** Whether the activity is in front and active (false from onPause): the recents picture is blank whenever it is not. */
+    private var resumed = false
     /** The chat notification was tapped: the home screen opens the Chat tab. */
     private val pendingChat = mutableStateOf(false)
 
@@ -65,6 +76,8 @@ class MainActivity : FragmentActivity() {
         val graph = HearthApp.graph(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(foregroundWatch)
         graph.lock.onForeground()
+        // the recents picture and the window's secure flag follow the lock (and the code being set at all)
+        lifecycleScope.launch { kotlinx.coroutines.flow.combine(graph.lock.locked, graph.entry.enabled) { a, b -> a to b }.collect { applySecure() } }
         setContent {
             val look by HearthApp.graph(this).settings.state.collectAsState()
             val dark = look.theme.isDark(androidx.compose.foundation.isSystemInDarkTheme())
@@ -80,10 +93,26 @@ class MainActivity : FragmentActivity() {
                 val link by pendingLink
                 val open by pendingOpen
                 val chatOpen by pendingChat
-                val problem by lockProblem
-                Box {
+                val codeOn by graph.entry.enabled.collectAsStateWithLifecycle()
+                var offer by androidx.compose.runtime.remember { mutableStateOf(!graph.entry.offerAnswered()) }
+                var offerSetup by androidx.compose.runtime.remember { mutableStateOf(false) }
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val top = WindowInsets.statusBars.getTop(density)
+                var width by androidx.compose.runtime.remember { mutableStateOf(0) }
+                Box(Modifier.fillMaxSize().onSizeChanged { width = it.width }.hiddenLock(
+                    zone = { if (codeOn && !locked && width > 0) with(density) { androidx.compose.ui.geometry.Rect(48.dp.toPx(), 0f, width * 0.7f, top + 64.dp.toPx()) } else null },
+                    onLock = { graph.hiddenLock() },
+                )) {
                     AppRoot(graph, active, link, open, chatOpen, onLinkTaken = { pendingLink.value = null }, onOpenTaken = { pendingOpen.value = null }, onChatTaken = { pendingChat.value = false }, openUri = { uri, mime -> openUri(uri, mime) })
-                    if (locked && active != null) LockScreen(graph.appName, active!!.baseDomain, onUnlock = { unlock() }, problem = problem)
+                    val realm = active?.account?.collectAsStateWithLifecycle()?.value?.realmName?.takeIf { it.isNotBlank() }
+                    if (locked && active != null) EntryGate(graph.entry, graph.appName, realm, active!!.baseDomain, onOpened = { graph.opened() },
+                        signIn = { onDone, onCancel -> hearth.android.app.onboarding.ConnectScreen(graph, ConnectTarget(active!!.baseDomain, active!!.session?.email), onBack = onCancel, onDone = onDone) })
+                    // the first launch after signing in (and once after an update that took the old lock away): an Entry Code, or not now
+                    else if (active != null && offer && !codeOn) {
+                        if (offerSetup) EntrySetup("Entry Code", "Choose the code that will open this app. Nothing else will.",
+                            onSave = { k, t, p -> graph.entry.set(k, t, p); graph.entryChanged(); offer = false }, onCancel = { offerSetup = false })
+                        else EntryOffer(oldLockWasOn = graph.oldLockWasOn, onSet = { offerSetup = true }, onNotNow = { graph.entry.answerOffer(); offer = false })
+                    }
                 }
             }
         }
@@ -94,10 +123,19 @@ class MainActivity : FragmentActivity() {
         super.onDestroy()
     }
 
-    private fun unlock() {
+    override fun onPause() { resumed = false; applySecure(); super.onPause() }
+    override fun onResume() { super.onResume(); resumed = true; applySecure() }
+
+    /**
+     * With an Entry Code set, the recents picture is blank: FLAG_SECURE whenever the app is locked or not in front (set in
+     * onPause, before the system takes its snapshot), and on Android 13+ the system's own switch for the snapshot.
+     */
+    private fun applySecure() {
         val graph = HearthApp.graph(this)
-        if (!canLock(this)) { graph.lock.unlocked(); return }   // nothing enrolled any more: the lock cannot hold
-        promptUnlock(this, graph.appName) { ok, problem -> if (ok) graph.lock.unlocked() else lockProblem.value = problem }
+        val on = graph.entry.hasCode()
+        val secure = hearth.android.app.entry.EntryGuard.secureWindow(on, graph.lock.locked.value, resumed)
+        if (secure) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!on)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -267,7 +267,7 @@ class HearthGraph(private val app: Application) {
     val tabOrders = hearth.android.app.home.TabOrderStore(app.getSharedPreferences("hearth-tabs", Context.MODE_PRIVATE))
     /** The token the app's own notification intents carry (IntentToken). */
     val intentToken: String = IntentToken.of(app.getSharedPreferences("hearth-settings", Context.MODE_PRIVATE))
-    val notifier = MailNotifier(app, intentToken)
+    val notifier = MailNotifier(app, intentToken, locked = { lock.isLockedNow() })
     /** Chat's notification switch and its one content-free notification (0.17.0). */
     val chatNotifier = hearth.android.app.work.ChatNotifier(app, intentToken)
     val chatMarks = PrefsChatMarks(app.getSharedPreferences(PrefsChatMarks.FILE, Context.MODE_PRIVATE))
@@ -305,7 +305,35 @@ class HearthGraph(private val app: Application) {
         }
     }
 
-    val lock = AppLock(LockPolicy(settings.current.lockAfterSeconds * 1000L), enabled = { settings.current.lockEnabled && _accounts.value.isNotEmpty() })
+    /** True when this launch found an account already attached and the old lock not switched off: the offer then says the lock is gone. */
+    val oldLockWasOn: Boolean = settings.oldLockWasOn(tokenStore.sessions().isNotEmpty())
+
+    /** The Entry Code (0.19.0): its hash, its wait, its timeout -- Keystore-protected, apart from the chat store. */
+    val entry = hearth.android.app.entry.EntryVault(hearth.android.app.entry.EntryVault.open(app), hearth.android.app.entry.SystemBootClock(app))
+    /** The realm's Entry Code numbers (the active account's answer), else 15 minutes and 28 days. */
+    fun entryRules(): hearth.android.core.api.EntryCodeRules = _active.value?.account?.value?.entryCodeRules ?: hearth.android.core.api.EntryCodeRules()
+    /** The name the suite calls itself ("MailMasker"), when it says; else null and the app's own name shows. */
+    fun realmName(): String? = _active.value?.account?.value?.realmName?.takeIf { it.isNotBlank() }
+    /** The time away before the code is asked again, in milliseconds. */
+    fun entryTimeoutMillis(): Long { val r = entryRules(); return entry.effectiveTimeoutMinutes(r.defaultTimeoutMinutes, r.maxTimeoutMinutes) * 60_000L }
+
+    val lock = AppLock(LockPolicy { entryTimeoutMillis() }, enabled = { entry.hasCode() && _accounts.value.isNotEmpty() })
+
+    /** The right code was given (or a new one chosen): the app opens; notifications made while locked go. */
+    fun opened() { lock.unlocked(); notifier.clearPrivate() }
+
+    /** The Entry Code was set, changed or removed in Settings: the lock follows. */
+    fun entryChanged() { if (entry.hasCode()) lock.unlocked() else lock.settingChanged() }
+
+    /**
+     * The hidden lock: locked at once. What the app holds in memory that opens a chat (the store's keys) is dropped and the
+     * live connection closed; the next opening asks for the code whatever the time.
+     */
+    fun hiddenLock() {
+        if (!entry.hasCode()) return
+        _accounts.value.forEach { it.chatIfStarted?.onBackground() }
+        lock.lockNow()
+    }
 
     fun account(baseDomain: String?): AccountGraph? = _accounts.value.firstOrNull { it.baseDomain == baseDomain }
 
@@ -340,7 +368,6 @@ class HearthGraph(private val app: Application) {
             _accounts.value = _accounts.value + accountOf(s.baseDomain)
         }
         switchTo(s.baseDomain)
-        lock.unlocked()
         jobs.schedulePoll(settings.current.pollMinutes)
         if (settings.current.pollMinutes <= 0) jobs.pollNow()
         jobs.scheduleChatPoll(chatMarks.notify)
@@ -358,6 +385,8 @@ class HearthGraph(private val app: Application) {
         a.sessions.revokeAndSignOut()
         a.purge()
         notifier.cancelAccount(baseDomain)
+        // the last account signed out by the person: the code has nothing left to guard; the next sign-in offers one again
+        if (_accounts.value.isEmpty()) entry.reset()
     }
 
     /** The active account's detach (Settings' "Sign out"). */

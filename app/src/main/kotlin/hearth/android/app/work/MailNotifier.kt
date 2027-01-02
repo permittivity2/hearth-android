@@ -19,7 +19,8 @@ import hearth.android.feature.mail.NewMessage
  * One notification per new message, grouped under a summary; tapping one opens the message in the app
  * (MainActivity with [MainActivity.EXTRA_OPEN_ACCOUNT], [MainActivity.EXTRA_OPEN_MAILBOX] and [MainActivity.EXTRA_OPEN_UID]).
  */
-class MailNotifier(private val context: Context, private val token: String = "") {
+class MailNotifier(private val context: Context, private val token: String = "", private val locked: () -> Boolean = { false }) {
+    private val counts = context.getSharedPreferences("hearth-notify-private", Context.MODE_PRIVATE)
     private val manager = NotificationManagerCompat.from(context)
 
     init {
@@ -37,6 +38,8 @@ class MailNotifier(private val context: Context, private val token: String = "")
     @android.annotation.SuppressLint("MissingPermission") // allowed() checks POST_NOTIFICATIONS first
     fun notify(baseDomain: String, address: String, messages: List<NewMessage>) {
         if (messages.isEmpty() || !allowed()) return
+        // the app is locked (an Entry Code is set and is being asked for): no name, subject or address, only that mail came, with a count
+        if (locked()) { notifyPrivate(baseDomain, messages.size); return }
         val group = groupOf(baseDomain)
         for (m in messages) {
             val open = Intent(context, MainActivity::class.java).apply {
@@ -75,6 +78,40 @@ class MailNotifier(private val context: Context, private val token: String = "")
         runCatching { manager.notify(summaryId, summary) }
     }
 
+    /**
+     * The locked form: one notification for the account, "New mail", "3 new messages", nothing of who or what, hidden on the
+     * phone's lock screen too. Tapping it opens the app, which asks for the code.
+     */
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun notifyPrivate(baseDomain: String, added: Int) {
+        val n = counts.getInt(baseDomain, 0) + added
+        counts.edit().putInt(baseDomain, n).apply()
+        val id = summaryIdOf(baseDomain)
+        val open = Intent(context, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_OPEN_ACCOUNT
+            putExtra(MainActivity.EXTRA_OPEN_ACCOUNT, baseDomain)
+            putExtra(hearth.android.app.IntentToken.EXTRA, token)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val text = "$n new message${if (n == 1) "" else "s"}"
+        val public = NotificationCompat.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("New mail").build()
+        val note = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("New mail").setContentText(text)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public)
+            .setContentIntent(PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .setAutoCancel(true).setOnlyAlertOnce(true)
+            .build()
+        runCatching { manager.notify(id, note) }
+    }
+
+    /** The app was opened with the code: the locked-form notifications (and their counts) go. */
+    fun clearPrivate() {
+        val all = counts.all.keys.toList()
+        all.forEach { runCatching { manager.cancel(summaryIdOf(it)) } }
+        counts.edit().clear().apply()
+    }
+
     /** The message was opened: its notification goes. */
     fun dismiss(baseDomain: String, mailbox: String, uid: Long) = runCatching { manager.cancel(idOf(baseDomain, mailbox, uid)) }
 
@@ -85,6 +122,7 @@ class MailNotifier(private val context: Context, private val token: String = "")
             context.getSystemService(NotificationManager::class.java)?.activeNotifications?.filter { it.notification.group == group }?.forEach { manager.cancel(it.id) }
         }
         runCatching { manager.cancel(summaryIdOf(baseDomain)) }
+        counts.edit().remove(baseDomain).apply()
     }
 
     companion object {
